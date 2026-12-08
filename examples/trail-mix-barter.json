@@ -1,8 +1,8 @@
 {
   "kind": "agent-kit-export",
   "schema": 1,
-  "app": "Agent Kit 1.23.0",
-  "exportedAt": "2026-12-07T18:23:19.478Z",
+  "app": "Agent Kit 1.24.0",
+  "exportedAt": "2026-12-08T17:41:23.032Z",
   "society": {
     "kind": "agent-kit-society",
     "schema": 1,

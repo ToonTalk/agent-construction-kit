@@ -2,9 +2,9 @@
 
 *Keep this short. Update it at the end of every session.*
 
-## State (2026-12-07)
+## State (2026-12-08)
 
-Agent Kit **1.23.0**. v1 was built on 2026-09-30 from `SPEC.md`; 1.0.1 to 1.23.0 follow reviews
+Agent Kit **1.24.0**. v1 was built on 2026-09-30 from `SPEC.md`; 1.0.1 to 1.24.0 follow reviews
 and the first real-model runs (see `SPEC.md` §14). `SPEC.md` holds the spec with its change
 log. (`C:\Users\toont\dev\agent-kit` no longer exists; the untracked `agent-kit-SPEC.md` in this
 folder is a copy without the §14 log.)
@@ -88,7 +88,11 @@ folder is a copy without the §14 log.)
 - **Examples on disk:** `node tools/export_examples.mjs` after a change to an example or to AK.VERSION (a test checks
   `examples/mini-ani.json`).
 - **Artifact builds** (1.12.0): `python tools/build_artifact.py` after any change writes `artifact/*.html` (keyless Claude
-  and Gemini Nano only). Rebuild before committing a change to index.html or sv/index.html.
+  and the browser's own model only). Rebuild before committing a change to index.html or sv/index.html. Since 1.24.0
+  it writes two kinds: the chat copy (`agent-kit-claude-artifact*.html`, pasted into a claude.ai chat) and the
+  published copy (`agent-kit-published*.html`, the same with a `<meta name="claude:search">`), which is what the two
+  public artifacts serve. `node tools/test-published.mjs [sv]` checks the published copy in headless Chrome, in a
+  frame, with a stand-in for claude.ai's runtime (owner and public link; 17 checks).
 - **Translated copies** (1.10.1): `sv/index.html` is a Swedish snapshot made by coding agents from `sv/GLOSSARY.md`
   (see TRANSLATING.md). It does not follow later changes: remake it, or patch both files with one script and two
   phrase tables (as 1.11.0 did). Check copies with `AK_HTML=sv/index.html node tests/run.mjs "any language"`.
@@ -97,15 +101,20 @@ folder is a copy without the §14 log.)
   unchanged lines keep their Swedish, and the 1,400 new or changed lines were translated in four chunks (library,
   Helper and Teach, seeds and engine, the interface) with the glossary's new section “Added for 1.18.0–1.22.1”. Do
   the same next time: `git diff` from the last ported commit, and keep the Swedish copy line-aligned with the English.
-- **Artifact size:** keep the English artifact under 950 KB (the build refuses more). Ken wants the chat-copy route,
-  because its artifact can still send pictures to Claude; a published artifact's `sample` can't. The build minifies
-  its scripts (terser: `npm install -g terser`): 1.21.0 is 750 KB.
+- **Artifact size:** keep the English artifact under 950 KB (the build refuses more; `artifact.test` wants the chat
+  copy under 800 KB, and 1.24.0's is 794 KB). The build minifies its scripts (terser: `npm install -g terser`). A
+  published artifact's `sample` can send pictures now, where it declares `images: true` and `sample.limits()` reports
+  them (1.24.0).
 - **The published artifacts** (claude.ai/artifact/7nnFRyMsv4m83d4NagmC8g, Svenska 3Pi9DZ8fqvYNyVT7oD8QfA, both on
-  public links) are NOT the chat-copy build: they are 1.12.0 plus a `sample` adapter (`callSample`) that was never in
-  index.html. Their only source is `artifact/published-1.12.0/`. claude.ai lends `sample` only to the owner and people
-  shared with by name; from the public link it is null (measured 2026-12-08), so `add_public_link_note.py` there makes
-  the page say why, with Ken's address and the web version's link (`tests/published.test.mjs`). Publishing a newer kit
-  to those links needs the adapter ported first: the chat-copy build's keyless fetch can't work in a published artifact.
+  public links; slugs 36fb2fea-b81e-4c74-9942-2f86c52cbef9 and 135dfea5-5a91-4770-9967-77087705ebf9) serve
+  `artifact/agent-kit-published*.html` since 1.24.0 (versions 1796752396-f5b4 and 1796752398-8737, published 2026-12-08). The kit's own code now has the
+  `sample` adapter (`callSample`) and saves through `claude.use("downloads")` (`saveThroughClaude`), both only where
+  `window.claude.use` is a function (`ENV.published`). claude.ai lends `sample` and `downloads` only to the owner and
+  people shared with by name; from the public link both are null (measured 2026-12-08), so the page says why, with
+  Ken's address and the web version's link, and a save says it can't, with the text to copy. Capabilities declared:
+  `{sample: {images: true}, downloads: true}`, at their runtime contract 0.2.67 (unchanged; the server prefers 0.2.107). There the keyless model's name only sets `sample`'s speed (Haiku = quick, the default there). **Not yet seen working for real:** as the owner, ▶ Run brought claude.ai's consent dialog (“Use Claude … can send images”), which Ken must allow himself; Save there asks him too. To republish after a change: build, then the
+  artifacts tools' `publish_files` with each file as `index.html` (shared_live "public", the artifact's title). The
+  1.12.0 pages they served before are kept in `artifact/published-1.12.0/` as the fallback.
 - **First societies** (1.21.0, after a tester's sisters built a Joker and a Rater from scratch):
   `Helper.runNotes(soc, trace)` are plain checks after a run (an agent nothing reached, and why; a start that goes to
   the wrong agent; the leftover Agent; instructions never written), kept in `app.ui.notes` with `notesSig(s)` and shown
@@ -161,7 +170,9 @@ folder is a copy without the §14 log.)
   drawings and v1 instructions converted to Logo where that can be done safely.
 
 **Tests:** `npm test` (or `node tests/run.mjs [filter]`). Latest:
-**707 PASS, 0 FAIL · fingerprint `29655fb9b6d0`** (1.23.0) · model modules covered 20/20.
+**722 PASS, 0 FAIL · fingerprint `70e9852b6188`** (1.24.0) · model modules covered 20/20. `node tools/test-published.mjs` 17/17, and with `sv` 17/17;
+`node tools/test-canvas.mjs` 14/14 (1.24.0).
+Swedish copy (1.24.0): "any language" 5/5, the published tests 15/15, and no test that passed on the 1.23.0 copy fails.
 Swedish copy (1.23.0): “any language” 5/5; 423 PASS, 275 FAIL, and no test that passed on the 1.22.1 copy fails (the
 4 new failures compare English words). `node tools/test-canvas.mjs`: 14/14.
 Swedish copy (1.22.1): `AK_HTML=sv/index.html node tests/run.mjs "any language"` 5/5; every library program passes its
@@ -183,7 +194,7 @@ the scripted stand-ins, which stay English in the copy.
 | 8 | Tampered JavaScript, hostile names, `__proto__` keys and trace secrets in imports are neutralized (tested). |
 | 9 | Pretend mode refuses "looks happy"-style lines with a question (tested). **The live-model check is still manual.** |
 | 10 | The jsdom suite reports a fingerprinted PASS count; this file is updated. |
-| 11 | 1,010 KB, under 1.5 MB (tested); the English artifact builds minified at 768 KB, under 950 KB. |
+| 11 | Under 1.5 MB (tested); the English artifact builds minified at 795 KB (chat copy 794 KB, under the test's 800 KB), under 950 KB. |
 
 ## Open issues
 
@@ -255,6 +266,10 @@ the scripted stand-ins, which stay English in the copy.
 
 ## Next steps
 
+0. **The published artifacts (1.24.0)**: Ken opens claude.ai/artifact/7nnFRyMsv4m83d4NagmC8g, presses ▶ Run, allows
+   claude.ai's “Use Claude” prompt, and checks that agents answer, that Telephone's Describer sees the picture (Test the
+   connection says “Pictures: yes/NO”), and that ⬇ Export offers a file. 1.23.0 and 1.24.0 are committed, not pushed:
+   pushing main republishes GitHub Pages, Ken's call.
 0. **The mini-Ani** (Ken, 9 October: a test of expressiveness, no children involved, so it needn't wait for the
    pilot): films (1.13.0), programs only (1.14.0) and the AI voices (1.15.0) are built, with notes in SPEC §14 on what
    the kit expressed easily, what needed new features, and what it couldn't express. Next: the live runs above, with

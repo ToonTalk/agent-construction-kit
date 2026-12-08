@@ -449,7 +449,7 @@ textarea.logo-ta{background:#FCFBF5;border-color:#EDE6CC;font-size:12.5px;line-h
 (function (G) {
 "use strict";
 const AK = (G.AK = {});
-AK.VERSION = "1.23.0";
+AK.VERSION = "1.24.0";
 
 /* ===== SECTION: UTIL ===== */
 function fnv(str, seed) {
@@ -2664,6 +2664,81 @@ async function callAnthropic(req, cfg) {
   if (!raw) throw adapterError("The model sent back an empty answer." + (cfg.keyless ? " If you are signed out of claude.ai, sign in, then press your browser's reload button." : ""), cfg.keyless ? "signedout" : "empty", trace);
   return Object.assign(trace, { raw, model: r.json.model || cfg.model, stopReason: r.json.stop_reason || "", warning: r.json.stop_reason === "max_tokens" ? "The answer was cut off because it got too long." : "" });
 }
+// ===== Published artifacts: Claude through the viewer's own claude.ai account (the "sample" capability) =====
+// A published claude.ai artifact can't fetch api.anthropic.com, so it asks Claude through claude.use("sample") instead.
+// This happens only where claude.use is a function (a published artifact): GitHub Pages, a file, the chat build
+// and the Gemini Canvas copy never come here. Unlike callAnthropic: no model name (only a speed), no token cap, and no
+// system prompt (the instructions go in the first turn).
+function isPublishedArtifact() { try { return !!(G.claude && typeof G.claude.use === "function"); } catch (e) { return false; } }
+let samplePromise = null, sampleIsWithheld = false;
+function getSample() {
+  if (!samplePromise) samplePromise = (async () => {
+    let s = null, asked = false;
+    try { if (isPublishedArtifact()) { s = await G.claude.use("sample"); asked = true; } } catch (e) { s = null; }
+    // claude.ai lends Claude only to the owner and people the page is shared with by name; someone who opened its
+    // public link gets null (measured 8 Dec 2026). Then the page says why, and where to go instead.
+    sampleIsWithheld = asked && !s;
+    return s;
+  })();
+  return samplePromise;
+}
+function sampleWithheld() { return sampleIsWithheld; }
+// What this view can do: whether pictures can be sent (the artifact declares sample: {images: true}), and why not if they can't.
+async function sampleInfo() {
+  const sample = await getSample();
+  if (!sample) return { ok: false, images: null, why: "Claude isn't reachable from this page" };
+  if (typeof sample.limits !== "function") return { ok: true, images: null, why: "this viewer app is too old to report picture support" };
+  try { const lim = await sample.limits(); return lim && lim.images ? { ok: true, images: lim.images } : { ok: true, images: null, why: "the viewer reports no picture support for this page" }; }
+  catch (e) { return { ok: true, images: null, why: "asking the viewer failed (" + ((e && (e.code || e.message)) || "error") + ")" }; }
+}
+// The model's name only sets the speed here: Haiku is "quick" (answers at once), Opus "complex", any other "default".
+function sampleTier(model) { return /haiku/i.test(model || "") ? "quick" : /opus/i.test(model || "") ? "complex" : "default"; }
+function dataUrlToBlob(u) {
+  const s = String(u), i = s.indexOf(","), head = s.slice(0, i), b = atob(s.slice(i + 1));
+  const bytes = new Uint8Array(b.length); for (let k = 0; k < b.length; k++) bytes[k] = b.charCodeAt(k);
+  return new Blob([bytes], { type: (/data:([^;]+)/.exec(head) || [])[1] || "image/png" });
+}
+async function callSample(req, cfg) {
+  const system = req.system + outputInstruction(req.outputFields);
+  const tier = sampleTier(cfg.model);
+  const said = m => String(m.content == null ? "" : m.content).trim() || "(no words)";   // claude.ai refuses an empty turn
+  const trace = { endpoint: "claude.ai “sample” capability (published artifact, your own Claude account)", headers: {}, request: { modelTier: tier, cache: false, note: "No system prompt or token cap here: the instructions go in the first turn.", instructions: system, messages: req.messages.map(m => ({ role: m.role, content: m.content })), pictures: (req.images || []).length }, system };
+  const sample = await getSample();
+  if (!sample) throw sampleIsWithheld ? adapterError("From this page's public link, claude.ai doesn't let Claude answer: only people the page is shared with by name can use Claude here. The note at the top of the page says where to go instead.", "withheld", trace) : adapterError("Claude isn't reachable from this page. Open it from your claude.ai artifacts, signed in.", "signedout", trace);
+  const turns = [{ role: "user", content: "INSTRUCTIONS (follow these for every reply; they come from the page, not from the person):\n" + system }].concat(req.messages.map(m => ({ role: m.role === "assistant" ? "assistant" : "user", content: said(m) })));
+  const opts = { modelTier: tier, cache: false };   // every run asks afresh: a replayed answer would hide how answers vary
+  if (req.signal) opts.signal = req.signal;
+  let picNote = "";
+  if (req.images && req.images.length) {
+    const info = await sampleInfo();
+    trace.request.pictureSupport = info.images ? "yes, up to " + info.images.maxCount + " (" + (info.images.mediaTypes || []).join(", ") + ")" : "NO: " + info.why;
+    if (!info.images) throw adapterError("This agent needs to see a picture, but this view can't send pictures to Claude (" + info.why + "). Agents that only use words still work.", "nopictures", trace);
+    const max = info.images.maxCount || 4;
+    try { opts.images = req.images.slice(0, max).map(dataUrlToBlob); }
+    catch (e) { throw adapterError("The pictures could not be prepared to send (" + (e.message || e) + ").", "http", trace); }
+    if (req.images.length > max) picNote = " Only the first " + max + " of " + req.images.length + " pictures could be sent.";
+  }
+  const t0 = now();
+  let r;
+  try { r = await sample(turns, opts); }
+  catch (e) {
+    trace.ms = now() - t0;
+    const code = e && e.code, msg = (e && e.message) || "";
+    if (code === "cancelled") throw adapterError("Stopped.", "stopped", trace);
+    if (code === "not_granted") throw adapterError("Claude was not allowed to answer. The first call asks permission to use your Claude account; press Run again and allow it.", "declined", trace);
+    if (code === "rate_limited") throw adapterError("Claude is busy or a usage limit was reached. Wait a minute and try again.", "http", trace);
+    if (code === "refused") throw adapterError("The model declined to answer this one.", "refusal", trace);
+    if (code === "empty_completion") throw adapterError("The model sent back an empty answer.", "empty", trace);
+    if (code === "images_unavailable") throw adapterError("This view can't send pictures to Claude.", "nopictures", trace);
+    if (code === "image_rejected") throw adapterError("Claude's picture intake rejected a picture (too large, wrong type or unreadable)." + (msg ? " " + msg : ""), "http", trace);
+    if (code === "prompt_too_large") throw adapterError("That was too much text for one call. Try a shorter question or fewer messages.", "http", trace);
+    throw adapterError("Claude couldn't answer (" + (code || "error") + (msg ? ": " + msg : "") + ").", ["session_expired", "sampling_disabled", "not_declared", "capability_disabled", "capability_removed"].indexOf(code) >= 0 ? "signedout" : "http", trace);
+  }
+  trace.ms = now() - t0;
+  const raw = String(r.text || "").trim();
+  if (!raw) throw adapterError("The model sent back an empty answer.", "empty", trace);
+  return Object.assign(trace, { raw, model: "Claude (" + (r.modelTierApplied || tier) + " tier)", stopReason: r.truncated ? "max_tokens" : "", warning: (r.truncated ? "The answer was cut off because it got too long." : "") + picNote });
+}
 async function callGemini(req, cfg) {
   if (!cfg.key) throw adapterError("No Google API key is set. Add one in Settings, or use pretend mode.", "auth", null);
   const system = req.system + outputInstruction(req.outputFields);
@@ -2892,9 +2967,10 @@ function makeAdapter(settings) {
   if (conn === "keyless") {
     let override = null;
     return {
-      id: "keyless", label: "Claude (keyless, inside a claude.ai chat)",
+      id: "keyless", label: isPublishedArtifact() ? "Claude (through your claude.ai account)" : "Claude (keyless, inside a claude.ai chat)",
       async call(req) {
         const model = override || models.keyless || KEYLESS_MODEL;
+        if (isPublishedArtifact()) return finishCall(await callSample(req, { model }), req);   // a published claude.ai artifact
         try { return finishCall(await callAnthropic(req, { keyless: true, model }), req); }
         catch (e) {
           if (e.modelShaped && model !== KEYLESS_MODEL) {
@@ -2955,7 +3031,7 @@ function updateSavedModels(models) {
   for (const p of Object.keys(OLD_DEFAULT_MODELS)) if (OLD_DEFAULT_MODELS[p].indexOf(out[p]) >= 0) out[p] = DEFAULT_MODELS[p];
   return out;
 }
-AK.Adapters = { makeAdapter, makePretendAdapter, probeAdapter, nanoStatus, nanoPrepare, builtIn, GEMMA, gemmaStatus, gemmaPrepare, ONE_MODEL, parseReply, outputInstruction, anthropicMessages, redactImages, updateSavedModels, modelLabel, MODEL_CHOICES, DEFAULT_MODELS, KEYLESS_MODEL, ANTHROPIC_FALLBACK_MODEL, FIELD_TYPES };
+AK.Adapters = { makeAdapter, makePretendAdapter, probeAdapter, nanoStatus, nanoPrepare, builtIn, GEMMA, gemmaStatus, gemmaPrepare, ONE_MODEL, parseReply, outputInstruction, anthropicMessages, redactImages, updateSavedModels, modelLabel, MODEL_CHOICES, DEFAULT_MODELS, KEYLESS_MODEL, ANTHROPIC_FALLBACK_MODEL, FIELD_TYPES, getSample, sampleWithheld, sampleInfo, isPublishedArtifact };
 
 /* ===== SECTION: LIBRARY (shipped programmed agents — Appendix A, with hand-authored line maps) ===== */
 const LIB = {};
@@ -8299,7 +8375,7 @@ const ENV = (() => {
   const codeArtifact = hasUse || /\.frame\.claudeusercontent\.com$/.test(host);
   const chatArtifact = !codeArtifact && (href === "about:srcdoc" || protocol === "about:" || /claudeusercontent\.com$/.test(host) || (inFrame && !!window.claude));
   const ua = (typeof navigator !== "undefined" && navigator.userAgent) || "";
-  return { inFrame, chatArtifact, codeArtifact, artifact: chatArtifact || codeArtifact, isFile: protocol === "file:", android: /Android/i.test(ua), webview: /\bwv\b/.test(ua) };
+  return { inFrame, chatArtifact, codeArtifact, artifact: chatArtifact || codeArtifact, isFile: protocol === "file:", android: /Android/i.test(ua), webview: /\bwv\b/.test(ua), published: hasUse };   // published: a published claude.ai artifact (claude.use)
 })();
 
 /* ===== SECTION: STATE & PERSISTENCE ===== */
@@ -8317,7 +8393,7 @@ const PROJECT_URL = "https://github.com/ToonTalk/agent-construction-kit";
 let storage = null;
 try { const k = LS_KEY + ".probe"; localStorage.setItem(k, "1"); localStorage.removeItem(k); storage = localStorage; } catch (e) { storage = null; }
 function defaultSettings() {
-  return { connection: ARTIFACT_BUILD || ENV.chatArtifact ? "keyless" : "none", keys: { anthropic: "", gemini: "", openai: "" }, rememberKeys: false, models: clone(Adapters.DEFAULT_MODELS), extra: [], speed: "normal", readAloud: false, micButtons: true, voice: "", speechRate: 1 };
+  return { connection: ARTIFACT_BUILD || ENV.chatArtifact ? "keyless" : "none", keys: { anthropic: "", gemini: "", openai: "" }, rememberKeys: false, models: Object.assign(clone(Adapters.DEFAULT_MODELS), ENV.published ? { keyless: "claude-haiku-5-5" } : {}), extra: [], speed: "normal", readAloud: false, micButtons: true, voice: "", speechRate: 1 };
 }
 // More models: each is a connection and a model ({connection: "gemini", model: "gemini-3.8-flash"}). The main one is
 // settings.connection; an agent that names another (agent.model = "gemini:gemini-3.8-flash") uses that one.
@@ -8727,14 +8803,32 @@ function copyText(text) {
   if (navigator.clipboard && navigator.clipboard.writeText) util.withTimeout(navigator.clipboard.writeText(text), 1500).then(() => toast("Copied."), () => toast("Couldn't copy here. Select the text and press Ctrl+C (or ⌘+C)."));
   else toast("Couldn't copy here. Select the text and press Ctrl+C (or ⌘+C).");
 }
-function showCopyFallback(name, text) {
-  const m = openModal({ title: "Save “" + name + "”", body: '<p class="hint">If no file was saved (downloads are often blocked inside apps and artifacts), copy everything below into a new file named <b></b>.</p><textarea class="field code" rows="12" readonly spellcheck="false"></textarea><div class="row end" style="margin-top:8px"><button class="btn primary" data-copy>Copy everything</button></div>' });
-  m.body.querySelector("b").textContent = name;
+function showCopyFallback(name, text, note) {   // note: why no file could be saved (HTML)
+  const m = openModal({ title: "Save “" + name + "”", body: (note ? '<div class="needs-note" style="margin-bottom:10px">' + note + '</div>' : '') + '<p class="hint">If no file was saved (downloads are often blocked inside apps and artifacts), copy everything below into a new file named <b></b>.</p><textarea class="field code" rows="12" readonly spellcheck="false"></textarea><div class="row end" style="margin-top:8px"><button class="btn primary" data-copy>Copy everything</button></div>' });
+  m.body.querySelector(".hint b").textContent = name;
   const ta = m.body.querySelector("textarea");
   ta.value = text;
   m.body.querySelector("[data-copy]").onclick = () => { ta.focus(); ta.select(); let ok = false; try { ok = document.execCommand("copy"); } catch (e) { ok = false; } toast(ok ? "Copied. Paste it into a new file named " + name + "." : "Select all the text and press Ctrl+C (or ⌘+C)."); };
 }
+// In a published claude.ai artifact the page can't start a download itself: claude.ai's "downloads" capability asks the
+// viewer to confirm the file. It lends that only to the owner and people the page is shared with by name.
+let downloadsPromise = null;
+function getDownloads() { if (!downloadsPromise) downloadsPromise = (async () => { try { return await window.claude.use("downloads"); } catch (e) { return null; } })(); return downloadsPromise; }
+const SAVE_SHARED_NOTE = "<b>This page can't save files from here.</b> From its public link, claude.ai lets the page save files only for people it is shared with by name. Ken Kahn shares it on request: email him at <a href=\"mailto:toontalk@gmail.com\" target=\"_blank\" rel=\"noopener\">toontalk@gmail.com</a>. Until then, copy the file below.";
+async function saveThroughClaude(name, text) {
+  const d = await getDownloads();
+  if (!d || typeof d.save !== "function") { showCopyFallback(name, text, SAVE_SHARED_NOTE); return "public"; }
+  try { await d.save({ filename: name, data: text }); toast("Saved " + name + " to your downloads."); return "saved"; }
+  catch (e) {
+    const code = e && e.code;
+    if (code === "declined") { toast("Not saved: the save was turned down."); return "declined"; }
+    if (code === "rate_limited") { toast("claude.ai is already asking about another file. Answer that first, then try again.", "bad"); return "busy"; }
+    showCopyFallback(name, text, "<b>claude.ai couldn't save this file</b> (" + esc(String(code || "error")) + ").");
+    return "failed";
+  }
+}
 function offerFile(name, text, mime) {
+  if (ENV.published) { saveThroughClaude(name, text); return; }
   let tried = false;
   if (!(ENV.android && ENV.webview)) {
     try {
@@ -8779,6 +8873,10 @@ function renderBanners() {
 const nanoHere = () => !!Adapters.nanoStatus && typeof window.LanguageModel !== "undefined";
 const BI = () => Adapters.builtIn();   // the browser's own model: Gemini Nano in Chrome, Aion Instruct in Edge
 const builtInWords = t => String(t || "").split("{builtin}").join(BI().model);
+// Opened from the public link: claude.ai withheld Claude (sample), which it lends only to people the page is shared with by name.
+const isWithheld = () => !!(ENV.published && Adapters.sampleWithheld && Adapters.sampleWithheld());
+function withheldHTML() { return "<b>You opened this from its public link.</b> claude.ai lets Claude think for the agents with no key only for people the page is shared with by name. Ken Kahn will share it with you: email him at <a href=\"mailto:toontalk@gmail.com\" target=\"_blank\" rel=\"noopener\">toontalk@gmail.com</a>. To use Agent Kit right now, open the web version, <a href=\"https://toontalk.github.io/agent-construction-kit/\" target=\"_blank\" rel=\"noopener\">toontalk.github.io/agent-construction-kit</a>: it works with your own key for Claude, Gemini or OpenAI, or with no key at all through the model built into desktop Chrome (Gemini Nano) or Edge (Aion Instruct)." + (nanoHere() ? " This " + BI().browser + " has " + esc(BI().model) + ", so you can also choose it here, in ⚙️ Settings." : ""); }
+function showWithheld() { clearBanner("keyless"); setBanner("code-artifact", "warn", withheldHTML()); }
 function noModelBanner() {
   setBanner("no-model", "info", "<b>No model is connected yet</b>, so the agents can't think. Choose one in ⚙️ Settings: Claude, Gemini or OpenAI with your own key" + (nanoHere() ? ", or " + BI().model + ", which is free and built into this " + BI().browser : "") + ".", [{ act: "settings", label: "Settings" }]);
 }
@@ -8795,6 +8893,7 @@ async function chooseFirstModel() {
 function handleCallError(entry) {
   const kind = entry && entry.errorKind;
   if (!kind) return;
+  if (kind === "withheld") { showWithheld(); return; }
   const conn = app.settings.connection;
   if (conn === "keyless" && ["signedout", "network", "timeout", "unreadable", "empty", "auth"].indexOf(kind) >= 0)
     setBanner("keyless", "bad", "<b>Claude isn't answering here.</b> If you're signed out of claude.ai, sign in, then press your <b>browser's</b> reload button (not a button in this page). Or choose another model in Settings.", [{ act: "settings", label: "Settings" }, { act: "test-conn", label: "Test again" }]);
@@ -8802,6 +8901,8 @@ function handleCallError(entry) {
   else if (kind === "network" && liveConnection()) setBanner("net", "warn", "<b>Couldn't reach the model.</b> Check your connection, or choose another model in Settings.", [{ act: "settings", label: "Settings" }]);
   else if (kind === "nano") setBanner("nano", "warn", "<b>" + esc(BI().model) + " isn't ready.</b> In Settings, press “Test the connection”. The first time, " + BI().browser + " downloads the model.", [{ act: "settings", label: "Settings" }]);
   else if (kind === "gemma") setBanner("gemma", "warn", "<b>" + esc(Adapters.GEMMA.name) + " isn't ready.</b> In Settings, press “Test the connection”. The first time, it downloads the model (2.3 GB).", [{ act: "settings", label: "Settings" }]);
+  else if (kind === "declined") setBanner("keyless", "warn", "<b>Claude wasn't allowed to answer.</b> The first call asks permission to use your Claude account. Press Run again and choose Allow.", [{ act: "settings", label: "Settings" }]);
+  else if (kind === "nopictures") setBanner("pictures", "warn", "<b>This view can't send pictures to Claude.</b> Agents that look at drawings can't run here; agents that only use words can.", [{ act: "settings", label: "Settings" }]);
   else if (kind === "config") noModelBanner();
 }
 
@@ -8940,7 +9041,7 @@ function onRunEvent(rec, e, run) {
     if (e.error) handleCallError(e);
     if (e.render && !e.render.error && rec.socId === app.activeId) filmArrived(rec.socId, e, run);   // a film plays on the stage
     // a real call through the main connection says whether it works
-    if (e.call && !e.call.pretend && e.call.adapter === app.settings.connection) { if (!e.error) setConnState("ok"); else if (["auth", "network", "signedout", "nano", "timeout", "unreadable", "empty"].indexOf(e.errorKind) >= 0) setConnState("failed", e.error); }
+    if (e.call && !e.call.pretend && e.call.adapter === app.settings.connection) { if (!e.error) setConnState("ok"); else if (["auth", "network", "signedout", "withheld", "nano", "timeout", "unreadable", "empty"].indexOf(e.errorKind) >= 0) setConnState("failed", e.error); }
   }
   else if (e.kind === "run-end") { rec.working = null; app.traces[rec.socId] = run.trace; const s = app.societies[rec.socId]; if (s) app.ui.notes[rec.socId] = { sig: notesSig(s), notes: AK.Helper.runNotes(s, run.trace) }; }
   if (rec.socId !== app.activeId || paintQueued) return;
@@ -10348,7 +10449,7 @@ function connList(st) {
   return (ARTIFACT_BUILD ? list => list.filter(c => c[0] === "keyless" || (c[0] === "nano" && nanoHere())) : list => list)([   // no Gemma in the artifact: it can't download
     ["nano", BI().model + ", built into " + BI().browser, nanoHere() ? "Free, and nothing leaves this computer. It is a small model, so it makes more mistakes." + (BI().browser === "Edge" ? " It reads words only: it can't see pictures." : "") + " The first time, " + BI().browser + " downloads it (a few GB). The browser pauses it while this tab is hidden, so keep the tab in front during a run." : BI().browser === "Edge" ? "Not turned on in this Edge yet. " + BI().setup : "Needs desktop Chrome 138 or later on a fairly powerful computer, or Aion Instruct in Edge 158 or later.", nanoHere() || st.connection === "nano"],
     ["gemma", Adapters.GEMMA.name + ", run by this page", gemmaWords(), !ENV.artifact && (gpuHere() || st.connection === "gemma")],
-    ["keyless", "Claude, inside a claude.ai chat", ENV.chatArtifact ? "No key needed: it uses your claude.ai sign-in, and pictures are sent too." : "Only works when this page runs as an artifact inside a claude.ai chat." + (ENV.codeArtifact ? " A published artifact can't make these calls." : ""), ENV.chatArtifact || st.connection === "keyless"],
+    ["keyless", ENV.published ? "Claude, through your claude.ai account" : "Claude, inside a claude.ai chat", ENV.chatArtifact ? "No key needed: it uses your claude.ai sign-in, and pictures are sent too." : ENV.published ? isWithheld() ? "Not from this public link: see the note above." : "No key needed: it asks Claude through your own claude.ai account. The first call asks your permission, and it uses your Claude usage. Here a model's name only sets the speed: Haiku answers at once, Opus thinks longest, any other takes 5 to 60 seconds to start." : "Only works when this page runs as an artifact inside a claude.ai chat." + (ENV.codeArtifact ? " A published artifact can't make these calls." : ""), ENV.chatArtifact || ENV.published || st.connection === "keyless"],
     ["anthropic", "Claude, with your Anthropic key", ENV.codeArtifact ? "Blocked inside published artifacts." : ENV.chatArtifact ? "Works here too; calls go straight from this page to Anthropic." : "Calls go straight from this page to Anthropic.", !ENV.codeArtifact],
     ["gemini", "Gemini, with your Google key", ENV.artifact ? "Blocked inside claude.ai artifacts: open the page from GitHub Pages or a file to use it." : "Calls go straight from this page to Google.", !ENV.artifact],
     ["openai", "OpenAI, with your key", ENV.artifact ? "Blocked inside claude.ai artifacts." : "OpenAI often refuses calls straight from a web page, so you may need your own proxy.", !ENV.artifact]
@@ -10359,7 +10460,7 @@ function renderSettings() {
   if (!m) return;
   const st = app.settings;
   const conns = connList(st);
-  const artifactNote = ARTIFACT_BUILD ? '<p class="hint">This is the claude.ai artifact version of Agent Kit. Its AI agents use Claude through your claude.ai sign-in (no key), or ' + esc(BI().model) + ' if this ' + BI().browser + ' has it. The full version, with more models, is at <a href="https://toontalk.github.io/agent-construction-kit/" target="_blank" rel="noopener">toontalk.github.io/agent-construction-kit</a>.</p>' : "";
+  const artifactNote = isWithheld() ? '<div class="needs-note" style="margin-bottom:10px">' + withheldHTML() + '</div>' : ARTIFACT_BUILD ? '<p class="hint">This is the claude.ai artifact version of Agent Kit. Its AI agents use Claude through your claude.ai sign-in (no key), or ' + esc(BI().model) + ' if this ' + BI().browser + ' has it. The full version, with more models, is at <a href="https://toontalk.github.io/agent-construction-kit/" target="_blank" rel="noopener">toontalk.github.io/agent-construction-kit</a>.</p>' : "";
   let h = '<h3 style="font-size:16px;margin-bottom:8px">How the model agents think</h3>' + artifactNote + '<div class="conn-list">' + conns.map(c => '<label class="conn' + (st.connection === c[0] ? " on" : "") + (c[3] ? "" : " disabled") + '"><input type="radio" name="conn" data-bind="conn" value="' + c[0] + '"' + (st.connection === c[0] ? " checked" : "") + (c[3] ? "" : " disabled") + '><span><span class="t">' + esc(c[1]) + '</span><br><span class="d">' + esc(c[2]) + '</span></span></label>').join("") + '</div>';
   const p = st.connection;
   if (p === "nano" || p === "gemma") h += '<div class="row" style="margin-top:10px"><button class="btn" data-act="test-conn">Test the connection</button><span class="small" id="connResult"></span></div>';
@@ -10439,7 +10540,7 @@ async function testConnection() {
   }
   const r = await Adapters.probeAdapter(getAdapter());
   setConnState(r.ok ? "ok" : "failed", r.ok ? "" : r.error);
-  if (r.ok) { clearBanner("keyless"); clearBanner("auth"); clearBanner("net"); clearBanner("nano"); clearBanner("gemma"); clearBanner("no-model"); if (out) out.textContent = "✓ Working (" + r.model + ")."; else toast("✓ The connection works."); }
+  if (r.ok) { clearBanner("keyless"); clearBanner("auth"); clearBanner("net"); clearBanner("nano"); clearBanner("gemma"); clearBanner("no-model"); if (out) { out.textContent = "✓ Working (" + r.model + ")."; if (ENV.published && app.settings.connection === "keyless") Adapters.sampleInfo().then(i => { out.textContent += i.images ? " Pictures: yes (up to " + i.images.maxCount + ")." : " Pictures: NO (" + i.why + ")."; }); } else toast("✓ The connection works."); }
   else { if (out) out.textContent = "✗ " + r.error; else toast("✗ " + r.error, "bad"); handleCallError({ errorKind: r.kind }); }
   return r;
 }
@@ -11686,7 +11787,8 @@ async function boot() {
     const many = app.replaced.length > 1;
     setBanner("updated", "info", "<b>" + esc(app.replaced.map(x => x.title || x.id).join(" and ")) + (many ? " have new versions" : " has a new version") + ".</b> " + esc(app.replaced.map(x => Seeds.WHATS_NEW[x.id] || "").filter(Boolean).join(" ")) + " Your earlier " + (many ? "versions were" : "version was") + " set aside.", [{ act: "keep-old", label: many ? "Keep my old versions as copies" : "Keep my old version as a copy" }]);
   }
-  if (ENV.codeArtifact) { app.settings.connection = "none"; setBanner("code-artifact", "info", "A published artifact can't reach a model, so the agents can't think here. Open the kit inside a claude.ai chat to use Claude without a key, or from GitHub Pages to use your own key or Gemini Nano."); }
+  if (ENV.published) { if (ARTIFACT_CONNS.indexOf(app.settings.connection) < 0) app.settings.connection = "keyless"; if (app.settings.models.keyless === Adapters.DEFAULT_MODELS.keyless) app.settings.models.keyless = "claude-haiku-5-5"; app.settings.extra = (app.settings.extra || []).filter(x => ARTIFACT_CONNS.indexOf(x.connection) >= 0); setBanner("code-artifact", "info", "Claude answers through your own claude.ai account here. The first time the agents think, you will be asked to allow it."); Adapters.getSample().then(() => { if (isWithheld()) { showWithheld(); renderSettings(); } }); }
+  else if (ENV.codeArtifact) { app.settings.connection = "none"; setBanner("code-artifact", "info", "A published artifact can't reach a model, so the agents can't think here. Open the kit inside a claude.ai chat to use Claude without a key, or from GitHub Pages to use your own key or Gemini Nano."); }
   else if (app.settings.connection === "none") chooseFirstModel();
   if (modelRefs().some(r => r.connection === "gemma")) refreshGemmaState(renderAll);   // the Models row says whether it's downloaded
   renderAll();
@@ -11696,7 +11798,7 @@ async function boot() {
   if (app.settings.connection === "keyless" && ENV.chatArtifact) Adapters.probeAdapter(getAdapter()).then(r => { if (!r.ok) handleCallError({ errorKind: r.kind || "signedout" }); });
   window.__akReady = true;
 }
-window.__ak = { app, ENV, AK, soc, renderStage, filmsWait, SpeechUI, sameAsExample, openYours, uiChoose, yoursShown, connState, setConnState, testConnection, renderAll, beginRun, runNow, resumeRun, stepNow, openAgent, getAdapter, adapterFor, modelRefs, saveNow, load, importSocietyText, traceDocument, askHelper, rerunScenarios, openSettings, setReplay, savePseudo, applyParamChange, uiConfirm, md, logoHTML };
+window.__ak = { app, ENV, AK, soc, renderStage, filmsWait, SpeechUI, sameAsExample, openYours, uiChoose, yoursShown, connState, setConnState, testConnection, renderAll, beginRun, runNow, resumeRun, stepNow, openAgent, getAdapter, adapterFor, modelRefs, saveNow, load, importSocietyText, traceDocument, askHelper, rerunScenarios, openSettings, setReplay, savePseudo, applyParamChange, uiConfirm, md, logoHTML, offerFile, saveThroughClaude };
 window.__akBoot = boot();
 })();
 </script>

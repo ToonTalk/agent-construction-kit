@@ -232,3 +232,10 @@ use `plural(n, "samhälle|samhällen")` instead.)
 - “It reads words only: it can't see pictures.” → “Den läser bara ord: den kan inte se bilder.”; “the same answer
   whenever it is sent the same thing” → “samma svar varje gång den får samma sak”; sizes with a decimal comma (2,3 GB).
 - “Gemini Canvas copy” → “kopian i Gemini Canvas”.
+
+## Added for 1.24.0 (the published claude.ai artifact)
+- “through your claude.ai account” → “via ditt claude.ai-konto”; “public link” → “offentlig länk”; “shared with by
+  name” → “delas med vid namn”; “tier” (the sample speed) → “-läge” (“Claude (quick-läge)”; the tier names quick,
+  default, complex stay English, as claude.ai names them).
+- Saving in a published artifact: “This page can't save files from here.” → “Den här sidan kan inte spara filer
+  härifrån.”; “the save was turned down” → “sparandet avböjdes”. Ken's address stays as it is: toontalk@gmail.com.

@@ -449,7 +449,7 @@ textarea.logo-ta{background:#FCFBF5;border-color:#EDE6CC;font-size:12.5px;line-h
 (function (G) {
 "use strict";
 const AK = (G.AK = {});
-AK.VERSION = "1.23.0";
+AK.VERSION = "1.24.0";
 
 /* ===== SECTION: UTIL ===== */
 function fnv(str, seed) {
@@ -2664,6 +2664,81 @@ async function callAnthropic(req, cfg) {
   if (!raw) throw adapterError("Modellen skickade tillbaka ett tomt svar." + (cfg.keyless ? " Om du är utloggad från claude.ai: logga in och tryck sedan på webbläsarens knapp för att ladda om sidan." : ""), cfg.keyless ? "signedout" : "empty", trace);
   return Object.assign(trace, { raw, model: r.json.model || cfg.model, stopReason: r.json.stop_reason || "", warning: r.json.stop_reason === "max_tokens" ? "Svaret klipptes av eftersom det blev för långt." : "" });
 }
+// ===== Published artifacts: Claude through the viewer's own claude.ai account (the "sample" capability) =====
+// A published claude.ai artifact can't fetch api.anthropic.com, so it asks Claude through claude.use("sample") instead.
+// This happens only where claude.use is a function (a published artifact): GitHub Pages, a file, the chat build
+// and the Gemini Canvas copy never come here. Unlike callAnthropic: no model name (only a speed), no token cap, and no
+// system prompt (the instructions go in the first turn).
+function isPublishedArtifact() { try { return !!(G.claude && typeof G.claude.use === "function"); } catch (e) { return false; } }
+let samplePromise = null, sampleIsWithheld = false;
+function getSample() {
+  if (!samplePromise) samplePromise = (async () => {
+    let s = null, asked = false;
+    try { if (isPublishedArtifact()) { s = await G.claude.use("sample"); asked = true; } } catch (e) { s = null; }
+    // claude.ai lends Claude only to the owner and people the page is shared with by name; someone who opened its
+    // public link gets null (measured 8 Dec 2026). Then the page says why, and where to go instead.
+    sampleIsWithheld = asked && !s;
+    return s;
+  })();
+  return samplePromise;
+}
+function sampleWithheld() { return sampleIsWithheld; }
+// What this view can do: whether pictures can be sent (the artifact declares sample: {images: true}), and why not if they can't.
+async function sampleInfo() {
+  const sample = await getSample();
+  if (!sample) return { ok: false, images: null, why: "Claude går inte att nå från den här sidan" };
+  if (typeof sample.limits !== "function") return { ok: true, images: null, why: "visningsappen är för gammal för att rapportera bildstöd" };
+  try { const lim = await sample.limits(); return lim && lim.images ? { ok: true, images: lim.images } : { ok: true, images: null, why: "visningen rapporterar inget bildstöd för den här sidan" }; }
+  catch (e) { return { ok: true, images: null, why: "frågan till visningen misslyckades (" + ((e && (e.code || e.message)) || "fel") + ")" }; }
+}
+// The model's name only sets the speed here: Haiku is "quick" (answers at once), Opus "complex", any other "default".
+function sampleTier(model) { return /haiku/i.test(model || "") ? "quick" : /opus/i.test(model || "") ? "complex" : "default"; }
+function dataUrlToBlob(u) {
+  const s = String(u), i = s.indexOf(","), head = s.slice(0, i), b = atob(s.slice(i + 1));
+  const bytes = new Uint8Array(b.length); for (let k = 0; k < b.length; k++) bytes[k] = b.charCodeAt(k);
+  return new Blob([bytes], { type: (/data:([^;]+)/.exec(head) || [])[1] || "image/png" });
+}
+async function callSample(req, cfg) {
+  const system = req.system + outputInstruction(req.outputFields);
+  const tier = sampleTier(cfg.model);
+  const said = m => String(m.content == null ? "" : m.content).trim() || "(no words)";   // claude.ai refuses an empty turn
+  const trace = { endpoint: "claude.ai-förmågan “sample” (publicerad artefakt, ditt eget Claude-konto)", headers: {}, request: { modelTier: tier, cache: false, note: "Ingen systemprompt eller tokengräns här: instruktionerna ligger i första turen.", instructions: system, messages: req.messages.map(m => ({ role: m.role, content: m.content })), pictures: (req.images || []).length }, system };
+  const sample = await getSample();
+  if (!sample) throw sampleIsWithheld ? adapterError("Från sidans offentliga länk låter claude.ai inte Claude svara: bara de som sidan delas med vid namn kan använda Claude här. Rutan överst på sidan berättar vart du kan gå i stället.", "withheld", trace) : adapterError("Claude går inte att nå från den här sidan. Öppna den från dina artefakter på claude.ai, inloggad.", "signedout", trace);
+  const turns = [{ role: "user", content: "INSTRUCTIONS (follow these for every reply; they come from the page, not from the person):\n" + system }].concat(req.messages.map(m => ({ role: m.role === "assistant" ? "assistant" : "user", content: said(m) })));
+  const opts = { modelTier: tier, cache: false };   // every run asks afresh: a replayed answer would hide how answers vary
+  if (req.signal) opts.signal = req.signal;
+  let picNote = "";
+  if (req.images && req.images.length) {
+    const info = await sampleInfo();
+    trace.request.pictureSupport = info.images ? "ja, upp till " + info.images.maxCount + " (" + (info.images.mediaTypes || []).join(", ") + ")" : "NEJ: " + info.why;
+    if (!info.images) throw adapterError("Den här agenten behöver se en bild, men den här vyn kan inte skicka bilder till Claude (" + info.why + "). Agenter som bara använder ord fungerar fortfarande.", "nopictures", trace);
+    const max = info.images.maxCount || 4;
+    try { opts.images = req.images.slice(0, max).map(dataUrlToBlob); }
+    catch (e) { throw adapterError("Bilderna gick inte att göra klara för att skickas (" + (e.message || e) + ").", "http", trace); }
+    if (req.images.length > max) picNote = " Bara de första " + max + " av " + req.images.length + " bilderna kunde skickas.";
+  }
+  const t0 = now();
+  let r;
+  try { r = await sample(turns, opts); }
+  catch (e) {
+    trace.ms = now() - t0;
+    const code = e && e.code, msg = (e && e.message) || "";
+    if (code === "cancelled") throw adapterError("Stoppad.", "stopped", trace);
+    if (code === "not_granted") throw adapterError("Claude fick inte svara. Det första anropet ber om lov att använda ditt Claude-konto; tryck på Kör igen och tillåt det.", "declined", trace);
+    if (code === "rate_limited") throw adapterError("Claude är upptaget, eller en användningsgräns nåddes. Vänta en minut och försök igen.", "http", trace);
+    if (code === "refused") throw adapterError("Modellen avböjde att svara på den här.", "refusal", trace);
+    if (code === "empty_completion") throw adapterError("Modellen skickade tillbaka ett tomt svar.", "empty", trace);
+    if (code === "images_unavailable") throw adapterError("Den här vyn kan inte skicka bilder till Claude.", "nopictures", trace);
+    if (code === "image_rejected") throw adapterError("Claudes bildmottagning avvisade en bild (för stor, fel typ eller oläsbar)." + (msg ? " " + msg : ""), "http", trace);
+    if (code === "prompt_too_large") throw adapterError("Det var för mycket text för ett anrop. Försök med en kortare fråga eller färre meddelanden.", "http", trace);
+    throw adapterError("Claude kunde inte svara (" + (code || "fel") + (msg ? ": " + msg : "") + ").", ["session_expired", "sampling_disabled", "not_declared", "capability_disabled", "capability_removed"].indexOf(code) >= 0 ? "signedout" : "http", trace);
+  }
+  trace.ms = now() - t0;
+  const raw = String(r.text || "").trim();
+  if (!raw) throw adapterError("Modellen skickade tillbaka ett tomt svar.", "empty", trace);
+  return Object.assign(trace, { raw, model: "Claude (" + (r.modelTierApplied || tier) + "-läge)", stopReason: r.truncated ? "max_tokens" : "", warning: (r.truncated ? "Svaret klipptes av eftersom det blev för långt." : "") + picNote });
+}
 async function callGemini(req, cfg) {
   if (!cfg.key) throw adapterError("Ingen Google-nyckel är inlagd. Lägg till en i Inställningar, eller använd låtsasläget.", "auth", null);
   const system = req.system + outputInstruction(req.outputFields);
@@ -2892,9 +2967,10 @@ function makeAdapter(settings) {
   if (conn === "keyless") {
     let override = null;
     return {
-      id: "keyless", label: "Claude (utan nyckel, inuti en claude.ai-chatt)",
+      id: "keyless", label: isPublishedArtifact() ? "Claude (via ditt claude.ai-konto)" : "Claude (utan nyckel, inuti en claude.ai-chatt)",
       async call(req) {
         const model = override || models.keyless || KEYLESS_MODEL;
+        if (isPublishedArtifact()) return finishCall(await callSample(req, { model }), req);   // a published claude.ai artifact
         try { return finishCall(await callAnthropic(req, { keyless: true, model }), req); }
         catch (e) {
           if (e.modelShaped && model !== KEYLESS_MODEL) {
@@ -2955,7 +3031,7 @@ function updateSavedModels(models) {
   for (const p of Object.keys(OLD_DEFAULT_MODELS)) if (OLD_DEFAULT_MODELS[p].indexOf(out[p]) >= 0) out[p] = DEFAULT_MODELS[p];
   return out;
 }
-AK.Adapters = { makeAdapter, makePretendAdapter, probeAdapter, nanoStatus, nanoPrepare, builtIn, GEMMA, gemmaStatus, gemmaPrepare, ONE_MODEL, parseReply, outputInstruction, anthropicMessages, redactImages, updateSavedModels, modelLabel, MODEL_CHOICES, DEFAULT_MODELS, KEYLESS_MODEL, ANTHROPIC_FALLBACK_MODEL, FIELD_TYPES };
+AK.Adapters = { makeAdapter, makePretendAdapter, probeAdapter, nanoStatus, nanoPrepare, builtIn, GEMMA, gemmaStatus, gemmaPrepare, ONE_MODEL, parseReply, outputInstruction, anthropicMessages, redactImages, updateSavedModels, modelLabel, MODEL_CHOICES, DEFAULT_MODELS, KEYLESS_MODEL, ANTHROPIC_FALLBACK_MODEL, FIELD_TYPES, getSample, sampleWithheld, sampleInfo, isPublishedArtifact };
 
 /* ===== SECTION: LIBRARY (shipped programmed agents — Appendix A, with hand-authored line maps) ===== */
 const LIB = {};
@@ -8299,7 +8375,7 @@ const ENV = (() => {
   const codeArtifact = hasUse || /\.frame\.claudeusercontent\.com$/.test(host);
   const chatArtifact = !codeArtifact && (href === "about:srcdoc" || protocol === "about:" || /claudeusercontent\.com$/.test(host) || (inFrame && !!window.claude));
   const ua = (typeof navigator !== "undefined" && navigator.userAgent) || "";
-  return { inFrame, chatArtifact, codeArtifact, artifact: chatArtifact || codeArtifact, isFile: protocol === "file:", android: /Android/i.test(ua), webview: /\bwv\b/.test(ua) };
+  return { inFrame, chatArtifact, codeArtifact, artifact: chatArtifact || codeArtifact, isFile: protocol === "file:", android: /Android/i.test(ua), webview: /\bwv\b/.test(ua), published: hasUse };   // published: a published claude.ai artifact (claude.use)
 })();
 
 /* ===== SECTION: STATE & PERSISTENCE ===== */
@@ -8317,7 +8393,7 @@ const PROJECT_URL = "https://github.com/ToonTalk/agent-construction-kit";
 let storage = null;
 try { const k = LS_KEY + ".probe"; localStorage.setItem(k, "1"); localStorage.removeItem(k); storage = localStorage; } catch (e) { storage = null; }
 function defaultSettings() {
-  return { connection: ARTIFACT_BUILD || ENV.chatArtifact ? "keyless" : "none", keys: { anthropic: "", gemini: "", openai: "" }, rememberKeys: false, models: clone(Adapters.DEFAULT_MODELS), extra: [], speed: "normal", readAloud: false, micButtons: true, voice: "", speechRate: 1 };
+  return { connection: ARTIFACT_BUILD || ENV.chatArtifact ? "keyless" : "none", keys: { anthropic: "", gemini: "", openai: "" }, rememberKeys: false, models: Object.assign(clone(Adapters.DEFAULT_MODELS), ENV.published ? { keyless: "claude-haiku-5-5" } : {}), extra: [], speed: "normal", readAloud: false, micButtons: true, voice: "", speechRate: 1 };
 }
 // More models: each is a connection and a model ({connection: "gemini", model: "gemini-3.8-flash"}). The main one is
 // settings.connection; an agent that names another (agent.model = "gemini:gemini-3.8-flash") uses that one.
@@ -8727,14 +8803,32 @@ function copyText(text) {
   if (navigator.clipboard && navigator.clipboard.writeText) util.withTimeout(navigator.clipboard.writeText(text), 1500).then(() => toast("Kopierat."), () => toast("Det gick inte att kopiera här. Markera texten och tryck Ctrl+C (eller ⌘+C)."));
   else toast("Det gick inte att kopiera här. Markera texten och tryck Ctrl+C (eller ⌘+C).");
 }
-function showCopyFallback(name, text) {
-  const m = openModal({ title: "Spara “" + name + "”", body: '<p class="hint">Om ingen fil sparades (nedladdningar stoppas ofta inuti appar och artefakter), kopiera allt här nedanför till en ny fil som heter <b></b>.</p><textarea class="field code" rows="12" readonly spellcheck="false"></textarea><div class="row end" style="margin-top:8px"><button class="btn primary" data-copy>Kopiera allt</button></div>' });
-  m.body.querySelector("b").textContent = name;
+function showCopyFallback(name, text, note) {   // note: why no file could be saved (HTML)
+  const m = openModal({ title: "Spara “" + name + "”", body: (note ? '<div class="needs-note" style="margin-bottom:10px">' + note + '</div>' : '') + '<p class="hint">Om ingen fil sparades (nedladdningar stoppas ofta inuti appar och artefakter), kopiera allt här nedanför till en ny fil som heter <b></b>.</p><textarea class="field code" rows="12" readonly spellcheck="false"></textarea><div class="row end" style="margin-top:8px"><button class="btn primary" data-copy>Kopiera allt</button></div>' });
+  m.body.querySelector(".hint b").textContent = name;
   const ta = m.body.querySelector("textarea");
   ta.value = text;
   m.body.querySelector("[data-copy]").onclick = () => { ta.focus(); ta.select(); let ok = false; try { ok = document.execCommand("copy"); } catch (e) { ok = false; } toast(ok ? "Kopierat. Klistra in det i en ny fil som heter " + name + "." : "Markera all text och tryck Ctrl+C (eller ⌘+C)."); };
 }
+// In a published claude.ai artifact the page can't start a download itself: claude.ai's "downloads" capability asks the
+// viewer to confirm the file. It lends that only to the owner and people the page is shared with by name.
+let downloadsPromise = null;
+function getDownloads() { if (!downloadsPromise) downloadsPromise = (async () => { try { return await window.claude.use("downloads"); } catch (e) { return null; } })(); return downloadsPromise; }
+const SAVE_SHARED_NOTE = "<b>Den här sidan kan inte spara filer härifrån.</b> Via sin offentliga länk låter claude.ai sidan spara filer bara åt dem som den delas med vid namn. Ken Kahn delar den om du ber om det: mejla honom på <a href=\"mailto:toontalk@gmail.com\" target=\"_blank\" rel=\"noopener\">toontalk@gmail.com</a>. Tills dess kan du kopiera filen här nedanför.";
+async function saveThroughClaude(name, text) {
+  const d = await getDownloads();
+  if (!d || typeof d.save !== "function") { showCopyFallback(name, text, SAVE_SHARED_NOTE); return "public"; }
+  try { await d.save({ filename: name, data: text }); toast("Sparade " + name + " bland dina hämtade filer."); return "saved"; }
+  catch (e) {
+    const code = e && e.code;
+    if (code === "declined") { toast("Inte sparad: sparandet avböjdes."); return "declined"; }
+    if (code === "rate_limited") { toast("claude.ai frågar redan om en annan fil. Svara på den först och försök sedan igen.", "bad"); return "busy"; }
+    showCopyFallback(name, text, "<b>claude.ai kunde inte spara filen</b> (" + esc(String(code || "fel")) + ").");
+    return "failed";
+  }
+}
 function offerFile(name, text, mime) {
+  if (ENV.published) { saveThroughClaude(name, text); return; }
   let tried = false;
   if (!(ENV.android && ENV.webview)) {
     try {
@@ -8779,6 +8873,10 @@ function renderBanners() {
 const nanoHere = () => !!Adapters.nanoStatus && typeof window.LanguageModel !== "undefined";
 const BI = () => Adapters.builtIn();   // the browser's own model: Gemini Nano in Chrome, Aion Instruct in Edge
 const builtInWords = t => String(t || "").split("{builtin}").join(BI().model);
+// Opened from the public link: claude.ai withheld Claude (sample), which it lends only to people the page is shared with by name.
+const isWithheld = () => !!(ENV.published && Adapters.sampleWithheld && Adapters.sampleWithheld());
+function withheldHTML() { return "<b>Du öppnade den här sidan via dess offentliga länk.</b> claude.ai låter Claude tänka åt agenterna utan nyckel bara för dem som sidan delas med vid namn. Ken Kahn delar den med dig: mejla honom på <a href=\"mailto:toontalk@gmail.com\" target=\"_blank\" rel=\"noopener\">toontalk@gmail.com</a>. Vill du använda Agent Kit nu, öppna webbversionen, <a href=\"https://toontalk.github.io/agent-construction-kit/sv/\" target=\"_blank\" rel=\"noopener\">toontalk.github.io/agent-construction-kit/sv</a>: den fungerar med din egen nyckel till Claude, Gemini eller OpenAI, eller helt utan nyckel med modellen som är inbyggd i Chrome (Gemini Nano) eller Edge (Aion Instruct) på datorn." + (nanoHere() ? " Den här " + BI().browser + " har " + esc(BI().model) + ", så du kan också välja den här, under ⚙️ Inställningar." : ""); }
+function showWithheld() { clearBanner("keyless"); setBanner("code-artifact", "warn", withheldHTML()); }
 function noModelBanner() {
   setBanner("no-model", "info", "<b>Ingen modell är ansluten än</b>, så agenterna kan inte tänka. Välj en i ⚙️ Inställningar: Claude, Gemini eller OpenAI med din egen nyckel" + (nanoHere() ? ", eller " + BI().model + ", som är gratis och inbyggd i den här " + BI().browser : "") + ".", [{ act: "settings", label: "Inställningar" }]);
 }
@@ -8795,6 +8893,7 @@ async function chooseFirstModel() {
 function handleCallError(entry) {
   const kind = entry && entry.errorKind;
   if (!kind) return;
+  if (kind === "withheld") { showWithheld(); return; }
   const conn = app.settings.connection;
   if (conn === "keyless" && ["signedout", "network", "timeout", "unreadable", "empty", "auth"].indexOf(kind) >= 0)
     setBanner("keyless", "bad", "<b>Claude svarar inte här.</b> Om du är utloggad från claude.ai, logga in och tryck sedan på <b>webbläsarens</b> knapp för att ladda om (inte en knapp på den här sidan). Eller välj en annan modell i Inställningar.", [{ act: "settings", label: "Inställningar" }, { act: "test-conn", label: "Testa igen" }]);
@@ -8802,6 +8901,8 @@ function handleCallError(entry) {
   else if (kind === "network" && liveConnection()) setBanner("net", "warn", "<b>Det gick inte att nå modellen.</b> Kontrollera din anslutning, eller välj en annan modell i Inställningar.", [{ act: "settings", label: "Inställningar" }]);
   else if (kind === "nano") setBanner("nano", "warn", "<b>" + esc(BI().model) + " är inte redo.</b> Tryck på ”Testa anslutningen” i Inställningar. Första gången laddar " + BI().browser + " ner modellen.", [{ act: "settings", label: "Inställningar" }]);
   else if (kind === "gemma") setBanner("gemma", "warn", "<b>" + esc(Adapters.GEMMA.name) + " är inte redo.</b> Tryck på ”Testa anslutningen” i Inställningar. Första gången laddar den ner modellen (2,3 GB).", [{ act: "settings", label: "Inställningar" }]);
+  else if (kind === "declined") setBanner("keyless", "warn", "<b>Claude fick inte svara.</b> Det första anropet ber om lov att använda ditt Claude-konto. Tryck på Kör igen och välj Tillåt.", [{ act: "settings", label: "Inställningar" }]);
+  else if (kind === "nopictures") setBanner("pictures", "warn", "<b>Den här vyn kan inte skicka bilder till Claude.</b> Agenter som tittar på teckningar kan inte köras här; agenter som bara använder ord kan det.", [{ act: "settings", label: "Inställningar" }]);
   else if (kind === "config") noModelBanner();
 }
 
@@ -8940,7 +9041,7 @@ function onRunEvent(rec, e, run) {
     if (e.error) handleCallError(e);
     if (e.render && !e.render.error && rec.socId === app.activeId) filmArrived(rec.socId, e, run);   // a film plays on the stage
     // a real call through the main connection says whether it works
-    if (e.call && !e.call.pretend && e.call.adapter === app.settings.connection) { if (!e.error) setConnState("ok"); else if (["auth", "network", "signedout", "nano", "timeout", "unreadable", "empty"].indexOf(e.errorKind) >= 0) setConnState("failed", e.error); }
+    if (e.call && !e.call.pretend && e.call.adapter === app.settings.connection) { if (!e.error) setConnState("ok"); else if (["auth", "network", "signedout", "withheld", "nano", "timeout", "unreadable", "empty"].indexOf(e.errorKind) >= 0) setConnState("failed", e.error); }
   }
   else if (e.kind === "run-end") { rec.working = null; app.traces[rec.socId] = run.trace; const s = app.societies[rec.socId]; if (s) app.ui.notes[rec.socId] = { sig: notesSig(s), notes: AK.Helper.runNotes(s, run.trace) }; }
   if (rec.socId !== app.activeId || paintQueued) return;
@@ -10348,7 +10449,7 @@ function connList(st) {
   return (ARTIFACT_BUILD ? list => list.filter(c => c[0] === "keyless" || (c[0] === "nano" && nanoHere())) : list => list)([   // no Gemma in the artifact: it can't download
     ["nano", BI().model + ", inbyggd i " + BI().browser, nanoHere() ? "Gratis, och ingenting lämnar den här datorn. Det är en liten modell, så den gör fler misstag." + (BI().browser === "Edge" ? " Den läser bara ord: den kan inte se bilder." : "") + " Första gången laddar " + BI().browser + " ner den (några GB). Webbläsaren pausar den när fliken är dold, så håll fliken framme under en körning." : BI().browser === "Edge" ? "Inte påslagen i den här Edge än. " + BI().setup : "Kräver Chrome 138 eller senare på en ganska kraftfull dator (inte mobil), eller Aion Instruct i Edge 158 eller senare.", nanoHere() || st.connection === "nano"],
     ["gemma", Adapters.GEMMA.name + ", som den här sidan kör", gemmaWords(), !ENV.artifact && (gpuHere() || st.connection === "gemma")],
-    ["keyless", "Claude, i en chatt på claude.ai", ENV.chatArtifact ? "Ingen nyckel behövs: den använder din inloggning på claude.ai, och bilder skickas också." : "Fungerar bara när sidan körs som en artefakt i en chatt på claude.ai." + (ENV.codeArtifact ? " En publicerad artefakt kan inte göra de här anropen." : ""), ENV.chatArtifact || st.connection === "keyless"],
+    ["keyless", ENV.published ? "Claude, via ditt claude.ai-konto" : "Claude, i en chatt på claude.ai", ENV.chatArtifact ? "Ingen nyckel behövs: den använder din inloggning på claude.ai, och bilder skickas också." : ENV.published ? isWithheld() ? "Inte via den här offentliga länken: se rutan ovan." : "Ingen nyckel behövs: den frågar Claude via ditt eget claude.ai-konto. Första anropet ber om ditt tillstånd, och det använder din Claude-användning. Här styr en modells namn bara hastigheten: Haiku svarar direkt, Opus tänker längst, och andra tar 5 till 60 sekunder innan svaret börjar." : "Fungerar bara när sidan körs som en artefakt i en chatt på claude.ai." + (ENV.codeArtifact ? " En publicerad artefakt kan inte göra de här anropen." : ""), ENV.chatArtifact || ENV.published || st.connection === "keyless"],
     ["anthropic", "Claude, med din Anthropic-nyckel", ENV.codeArtifact ? "Blockerad i publicerade artefakter." : ENV.chatArtifact ? "Fungerar här också; anropen går direkt från den här sidan till Anthropic." : "Anropen går direkt från den här sidan till Anthropic.", !ENV.codeArtifact],
     ["gemini", "Gemini, med din Google-nyckel", ENV.artifact ? "Blockerad i artefakter på claude.ai: öppna sidan från GitHub Pages eller som fil för att använda den." : "Anropen går direkt från den här sidan till Google.", !ENV.artifact],
     ["openai", "OpenAI, med din nyckel", ENV.artifact ? "Blockerad i artefakter på claude.ai." : "OpenAI vägrar ofta anrop direkt från en webbsida, så du kan behöva en egen proxy.", !ENV.artifact]
@@ -10359,7 +10460,7 @@ function renderSettings() {
   if (!m) return;
   const st = app.settings;
   const conns = connList(st);
-  const artifactNote = ARTIFACT_BUILD ? '<p class="hint">Det här är claude.ai-artefaktversionen av Agent Kit. Dess AI-agenter använder Claude via din inloggning på claude.ai (ingen nyckel), eller ' + esc(BI().model) + ' om den här ' + BI().browser + ' har den. Den fullständiga versionen, med fler modeller, finns på <a href="https://toontalk.github.io/agent-construction-kit/sv/" target="_blank" rel="noopener">toontalk.github.io/agent-construction-kit/sv</a>.</p>' : "";
+  const artifactNote = isWithheld() ? '<div class="needs-note" style="margin-bottom:10px">' + withheldHTML() + '</div>' : ARTIFACT_BUILD ? '<p class="hint">Det här är claude.ai-artefaktversionen av Agent Kit. Dess AI-agenter använder Claude via din inloggning på claude.ai (ingen nyckel), eller ' + esc(BI().model) + ' om den här ' + BI().browser + ' har den. Den fullständiga versionen, med fler modeller, finns på <a href="https://toontalk.github.io/agent-construction-kit/sv/" target="_blank" rel="noopener">toontalk.github.io/agent-construction-kit/sv</a>.</p>' : "";
   let h = '<h3 style="font-size:16px;margin-bottom:8px">Hur AI-agenterna tänker</h3>' + artifactNote + '<div class="conn-list">' + conns.map(c => '<label class="conn' + (st.connection === c[0] ? " on" : "") + (c[3] ? "" : " disabled") + '"><input type="radio" name="conn" data-bind="conn" value="' + c[0] + '"' + (st.connection === c[0] ? " checked" : "") + (c[3] ? "" : " disabled") + '><span><span class="t">' + esc(c[1]) + '</span><br><span class="d">' + esc(c[2]) + '</span></span></label>').join("") + '</div>';
   const p = st.connection;
   if (p === "nano" || p === "gemma") h += '<div class="row" style="margin-top:10px"><button class="btn" data-act="test-conn">Testa anslutningen</button><span class="small" id="connResult"></span></div>';
@@ -10439,7 +10540,7 @@ async function testConnection() {
   }
   const r = await Adapters.probeAdapter(getAdapter());
   setConnState(r.ok ? "ok" : "failed", r.ok ? "" : r.error);
-  if (r.ok) { clearBanner("keyless"); clearBanner("auth"); clearBanner("net"); clearBanner("nano"); clearBanner("gemma"); clearBanner("no-model"); if (out) out.textContent = "✓ Det fungerar (" + r.model + ")."; else toast("✓ Anslutningen fungerar."); }
+  if (r.ok) { clearBanner("keyless"); clearBanner("auth"); clearBanner("net"); clearBanner("nano"); clearBanner("gemma"); clearBanner("no-model"); if (out) { out.textContent = "✓ Det fungerar (" + r.model + ")."; if (ENV.published && app.settings.connection === "keyless") Adapters.sampleInfo().then(i => { out.textContent += i.images ? " Bilder: ja (upp till " + i.images.maxCount + ")." : " Bilder: NEJ (" + i.why + ")."; }); } else toast("✓ Anslutningen fungerar."); }
   else { if (out) out.textContent = "✗ " + r.error; else toast("✗ " + r.error, "bad"); handleCallError({ errorKind: r.kind }); }
   return r;
 }
@@ -11686,7 +11787,8 @@ async function boot() {
     const many = app.replaced.length > 1;
     setBanner("updated", "info", "<b>" + esc(app.replaced.map(x => x.title || x.id).join(" och ")) + (many ? " har nya versioner" : " har en ny version") + ".</b> " + esc(app.replaced.map(x => Seeds.WHATS_NEW[x.id] || "").filter(Boolean).join(" ")) + " " + (many ? "Dina tidigare versioner" : "Din tidigare version") + " lades åt sidan.", [{ act: "keep-old", label: many ? "Behåll mina gamla versioner som kopior" : "Behåll min gamla version som en kopia" }]);
   }
-  if (ENV.codeArtifact) { app.settings.connection = "none"; setBanner("code-artifact", "info", "En publicerad artefakt kan inte nå någon modell, så agenterna kan inte tänka här. Öppna kitet i en chatt på claude.ai för att använda Claude utan nyckel, eller från GitHub Pages för att använda din egen nyckel eller Gemini Nano."); }
+  if (ENV.published) { if (ARTIFACT_CONNS.indexOf(app.settings.connection) < 0) app.settings.connection = "keyless"; if (app.settings.models.keyless === Adapters.DEFAULT_MODELS.keyless) app.settings.models.keyless = "claude-haiku-5-5"; app.settings.extra = (app.settings.extra || []).filter(x => ARTIFACT_CONNS.indexOf(x.connection) >= 0); setBanner("code-artifact", "info", "Claude svarar här via ditt eget claude.ai-konto. Första gången agenterna tänker blir du tillfrågad om lov."); Adapters.getSample().then(() => { if (isWithheld()) { showWithheld(); renderSettings(); } }); }
+  else if (ENV.codeArtifact) { app.settings.connection = "none"; setBanner("code-artifact", "info", "En publicerad artefakt kan inte nå någon modell, så agenterna kan inte tänka här. Öppna kitet i en chatt på claude.ai för att använda Claude utan nyckel, eller från GitHub Pages för att använda din egen nyckel eller Gemini Nano."); }
   else if (app.settings.connection === "none") chooseFirstModel();
   if (modelRefs().some(r => r.connection === "gemma")) refreshGemmaState(renderAll);   // the Models row says whether it's downloaded
   renderAll();
@@ -11696,7 +11798,7 @@ async function boot() {
   if (app.settings.connection === "keyless" && ENV.chatArtifact) Adapters.probeAdapter(getAdapter()).then(r => { if (!r.ok) handleCallError({ errorKind: r.kind || "signedout" }); });
   window.__akReady = true;
 }
-window.__ak = { app, ENV, AK, soc, renderStage, filmsWait, SpeechUI, sameAsExample, openYours, uiChoose, yoursShown, connState, setConnState, testConnection, renderAll, beginRun, runNow, resumeRun, stepNow, openAgent, getAdapter, adapterFor, modelRefs, saveNow, load, importSocietyText, traceDocument, askHelper, rerunScenarios, openSettings, setReplay, savePseudo, applyParamChange, uiConfirm, md, logoHTML };
+window.__ak = { app, ENV, AK, soc, renderStage, filmsWait, SpeechUI, sameAsExample, openYours, uiChoose, yoursShown, connState, setConnState, testConnection, renderAll, beginRun, runNow, resumeRun, stepNow, openAgent, getAdapter, adapterFor, modelRefs, saveNow, load, importSocietyText, traceDocument, askHelper, rerunScenarios, openSettings, setReplay, savePseudo, applyParamChange, uiConfirm, md, logoHTML, offerFile, saveThroughClaude };
 window.__akBoot = boot();
 })();
 </script>
