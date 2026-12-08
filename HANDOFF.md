@@ -85,6 +85,12 @@ folder is a copy without the §14 log.)
 - **Artifact size:** keep the English artifact under 950 KB (the build refuses more). Ken wants the chat-copy route,
   because its artifact can still send pictures to Claude; a published artifact's `sample` can't. The build minifies
   its scripts (terser: `npm install -g terser`): 1.21.0 is 750 KB.
+- **The published artifacts** (claude.ai/artifact/7nnFRyMsv4m83d4NagmC8g, Svenska 3Pi9DZ8fqvYNyVT7oD8QfA, both on
+  public links) are NOT the chat-copy build: they are 1.12.0 plus a `sample` adapter (`callSample`) that was never in
+  index.html. Their only source is `artifact/published-1.12.0/`. claude.ai lends `sample` only to the owner and people
+  shared with by name; from the public link it is null (measured 2026-12-08), so `add_public_link_note.py` there makes
+  the page say why, with Ken's address and the web version's link (`tests/published.test.mjs`). Publishing a newer kit
+  to those links needs the adapter ported first: the chat-copy build's keyless fetch can't work in a published artifact.
 - **First societies** (1.21.0, after a tester's sisters built a Joker and a Rater from scratch):
   `Helper.runNotes(soc, trace)` are plain checks after a run (an agent nothing reached, and why; a start that goes to
   the wrong agent; the leftover Agent; instructions never written), kept in `app.ui.notes` with `notesSig(s)` and shown

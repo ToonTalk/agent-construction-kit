@@ -2563,11 +2563,19 @@ async function callAnthropic(req, cfg) {
 function isPublishedArtifact() {
   try { return /\.frame\.claudeusercontent\.com$/.test(location.hostname) || !!(window.claude && typeof window.claude.use === "function"); } catch (e) { return false; }
 }
-let samplePromise = null;
+let samplePromise = null, sampleIsWithheld = false;
 function getSample() {
-  if (!samplePromise) samplePromise = (async () => { try { return (window.claude && window.claude.use) ? await window.claude.use("sample") : null; } catch (e) { return null; } })();
+  if (!samplePromise) samplePromise = (async () => {
+    let s = null, asked = false;
+    try { if (window.claude && typeof window.claude.use === "function") { s = await window.claude.use("sample"); asked = true; } } catch (e) { s = null; }
+    // claude.ai lends Claude only to the owner and people the page is shared with by name; someone who opened its
+    // public link gets null (measured 8 Dec 2026). Then the page says why, and where to go instead.
+    sampleIsWithheld = asked && !s;
+    return s;
+  })();
   return samplePromise;
 }
+function sampleWithheld() { return sampleIsWithheld; }
 // Vad den här vyn kan: om bilder kan skickas, och varför inte om de inte kan.
 async function sampleInfo() {
   const sample = await getSample();
@@ -2587,7 +2595,7 @@ async function callSample(req, cfg) {
   const tier = sampleTier(cfg.model);
   const trace = { endpoint: "claude.ai-förmågan “sample” (publicerad artefakt, ditt eget Claude-konto)", headers: {}, request: { modelTier: tier, note: "Ingen systemprompt eller tokengräns här: instruktionerna ligger i första turen.", instructions: system, messages: req.messages.map(m => ({ role: m.role, content: m.content })), pictures: (req.images || []).length }, system };
   const sample = await getSample();
-  if (!sample) throw adapterError("Claude går inte att nå från den här sidan. Öppna den från dina artefakter på claude.ai, inloggad.", "signedout", trace);
+  if (!sample) throw sampleIsWithheld ? adapterError("Från sidans offentliga länk låter claude.ai inte Claude svara: bara de som sidan delas med vid namn kan använda Claude här. Rutan överst på sidan berättar vart du kan gå i stället.", "withheld", trace) : adapterError("Claude går inte att nå från den här sidan. Öppna den från dina artefakter på claude.ai, inloggad.", "signedout", trace);
   const turns = [{ role: "user", content: "INSTRUCTIONS (follow these for every reply; they come from the page, not from the person):\n" + system }].concat(req.messages.map(m => ({ role: m.role, content: m.content })));
   const opts = { modelTier: tier, cache: false };
   if (req.signal) opts.signal = req.signal;
@@ -2795,7 +2803,7 @@ function updateSavedModels(models) {
   for (const p of Object.keys(OLD_DEFAULT_MODELS)) if (OLD_DEFAULT_MODELS[p].indexOf(out[p]) >= 0) out[p] = DEFAULT_MODELS[p];
   return out;
 }
-AK.Adapters = { sampleInfo, isPublishedArtifact, makeAdapter, makePretendAdapter, probeAdapter, nanoStatus, nanoPrepare, parseReply, outputInstruction, anthropicMessages, redactImages, updateSavedModels, modelLabel, MODEL_CHOICES, DEFAULT_MODELS, KEYLESS_MODEL, ANTHROPIC_FALLBACK_MODEL, FIELD_TYPES };
+AK.Adapters = { getSample, sampleWithheld, sampleInfo, isPublishedArtifact, makeAdapter, makePretendAdapter, probeAdapter, nanoStatus, nanoPrepare, parseReply, outputInstruction, anthropicMessages, redactImages, updateSavedModels, modelLabel, MODEL_CHOICES, DEFAULT_MODELS, KEYLESS_MODEL, ANTHROPIC_FALLBACK_MODEL, FIELD_TYPES };
 
 /* ===== SECTION: LIBRARY (shipped programmed agents — Appendix A, with hand-authored line maps) ===== */
 const LIB = {};
@@ -6123,6 +6131,10 @@ function renderBanners() {
   host.innerHTML = list.map(b => '<div class="banner ' + b.kind + '" role="status"><div class="grow">' + b.html + '</div>' + b.actions.map(a => '<button class="btn tiny" data-act="' + esc(a.act) + '">' + esc(a.label) + '</button>').join("") + '<button class="icon-btn" data-act="banner-close" data-id="' + esc(b.id) + '" aria-label="Stäng">✕</button></div>').join("");
 }
 const nanoHere = () => !!Adapters.nanoStatus && typeof window.LanguageModel !== "undefined";
+// Opened from the public link: claude.ai withheld Claude (sample), which it lends only to people the page is shared with by name.
+const isWithheld = () => !!(ENV.codeArtifact && Adapters.sampleWithheld && Adapters.sampleWithheld());
+function withheldHTML() { return "<b>Du öppnade den här sidan via dess offentliga länk.</b> claude.ai låter Claude tänka åt agenterna utan nyckel bara för dem som sidan delas med vid namn. Ken Kahn delar den med dig: mejla honom på <a href=\"mailto:toontalk@gmail.com\" target=\"_blank\" rel=\"noopener\">toontalk@gmail.com</a>. Vill du använda Agent Kit nu, öppna webbversionen, <a href=\"https://toontalk.github.io/agent-construction-kit/sv/\" target=\"_blank\" rel=\"noopener\">toontalk.github.io/agent-construction-kit/sv</a>: den fungerar med din egen nyckel till Claude, Gemini eller OpenAI, eller helt utan nyckel med Gemini Nano, som är inbyggd i Chrome på datorn." + (nanoHere() ? " Den här Chrome har Gemini Nano, så du kan också välja den här, under ⚙️ Inställningar." : ""); }
+function showWithheld() { clearBanner("keyless"); setBanner("code-artifact", "warn", withheldHTML()); }
 function noModelBanner() {
   setBanner("no-model", "info", "<b>Ingen modell är ansluten än</b>, så agenterna kan inte tänka. Välj en i ⚙️ Inställningar: Claude, Gemini eller OpenAI med din egen nyckel" + (nanoHere() ? ", eller Gemini Nano, som är gratis och inbyggd i den här Chrome" : "") + ".", [{ act: "settings", label: "Inställningar" }]);
 }
@@ -6139,6 +6151,7 @@ async function chooseFirstModel() {
 function handleCallError(entry) {
   const kind = entry && entry.errorKind;
   if (!kind) return;
+  if (kind === "withheld") { showWithheld(); return; }
   const conn = app.settings.connection;
   if (conn === "keyless" && ["signedout", "network", "timeout", "unreadable", "empty", "auth"].indexOf(kind) >= 0)
     setBanner("keyless", "bad", "<b>Claude svarar inte här.</b> Om du är utloggad från claude.ai, logga in och tryck sedan på <b>webbläsarens</b> knapp för att ladda om (inte en knapp på den här sidan). Eller välj en annan modell i Inställningar.", [{ act: "settings", label: "Inställningar" }, { act: "test-conn", label: "Testa igen" }]);
@@ -6279,7 +6292,7 @@ function onRunEvent(rec, e, run) {
     rec.working = null;
     if (e.error) handleCallError(e);
     // a real call through the main connection says whether it works
-    if (e.call && !e.call.pretend && e.call.adapter === app.settings.connection) { if (!e.error) setConnState("ok"); else if (["auth", "network", "signedout", "nano", "timeout", "unreadable", "empty"].indexOf(e.errorKind) >= 0) setConnState("failed", e.error); }
+    if (e.call && !e.call.pretend && e.call.adapter === app.settings.connection) { if (!e.error) setConnState("ok"); else if (["auth", "network", "signedout", "withheld", "nano", "timeout", "unreadable", "empty"].indexOf(e.errorKind) >= 0) setConnState("failed", e.error); }
   }
   else if (e.kind === "run-end") { rec.working = null; app.traces[rec.socId] = run.trace; }
   if (rec.socId !== app.activeId || paintQueued) return;
@@ -7255,7 +7268,7 @@ function openSettings() {
 function connList(st) {
   return (ARTIFACT_BUILD ? list => list.filter(c => c[0] === "keyless" || (c[0] === "nano" && nanoHere())) : list => list)([
     ["nano", "Gemini Nano, inbyggd i Chrome", nanoHere() ? "Gratis, och ingenting lämnar den här datorn. Det är en liten modell, så den gör fler misstag. Första gången laddar Chrome ner den (några GB). Chrome pausar den när fliken är dold, så håll fliken framme under en körning." : "Kräver Chrome 138 eller senare på en ganska kraftfull dator (inte mobil).", nanoHere() || st.connection === "nano"],
-    ["keyless", "Claude, i en chatt på claude.ai", ENV.chatArtifact ? "Ingen nyckel behövs: den använder din inloggning på claude.ai, och bilder skickas också." : ENV.codeArtifact ? "Ingen nyckel behövs: den frågar Claude via ditt eget claude.ai-konto. Första anropet ber om ditt tillstånd, och det använder din Claude-användning. Svaren kan ta några sekunder att börja; modellvalet nedan styr hastigheten (Haiku är snabbast)." : "Fungerar bara när sidan körs som en artefakt i en chatt på claude.ai.", ENV.chatArtifact || ENV.codeArtifact || st.connection === "keyless"],
+    ["keyless", "Claude, i en chatt på claude.ai", ENV.chatArtifact ? "Ingen nyckel behövs: den använder din inloggning på claude.ai, och bilder skickas också." : ENV.codeArtifact ? isWithheld() ? "Inte via den här offentliga länken: se rutan ovan." : "Ingen nyckel behövs: den frågar Claude via ditt eget claude.ai-konto. Första anropet ber om ditt tillstånd, och det använder din Claude-användning. Svaren kan ta några sekunder att börja; modellvalet nedan styr hastigheten (Haiku är snabbast)." : "Fungerar bara när sidan körs som en artefakt i en chatt på claude.ai.", ENV.chatArtifact || ENV.codeArtifact || st.connection === "keyless"],
     ["anthropic", "Claude, med din Anthropic-nyckel", ENV.codeArtifact ? "Blockerad i publicerade artefakter." : ENV.chatArtifact ? "Fungerar här också; anropen går direkt från den här sidan till Anthropic." : "Anropen går direkt från den här sidan till Anthropic.", !ENV.codeArtifact],
     ["gemini", "Gemini, med din Google-nyckel", ENV.artifact ? "Blockerad i artefakter på claude.ai: öppna sidan från GitHub Pages eller som fil för att använda den." : "Anropen går direkt från den här sidan till Google.", !ENV.artifact],
     ["openai", "OpenAI, med din nyckel", ENV.artifact ? "Blockerad i artefakter på claude.ai." : "OpenAI vägrar ofta anrop direkt från en webbsida, så du kan behöva en egen proxy.", !ENV.artifact]
@@ -7266,7 +7279,7 @@ function renderSettings() {
   if (!m) return;
   const st = app.settings;
   const conns = connList(st);
-  const artifactNote = ARTIFACT_BUILD ? '<p class="hint">Det här är claude.ai-artefaktversionen av Agent Kit. Dess AI-agenter använder Claude via din inloggning på claude.ai (ingen nyckel), eller Gemini Nano om den här Chrome har den. Den fullständiga versionen, med fler modeller, finns på <a href="https://toontalk.github.io/agent-construction-kit/sv/" target="_blank" rel="noopener">toontalk.github.io/agent-construction-kit/sv</a>.</p>' : "";
+  const artifactNote = isWithheld() ? '<div class="needs-note" style="margin-bottom:10px">' + withheldHTML() + '</div>' : ARTIFACT_BUILD ? '<p class="hint">Det här är claude.ai-artefaktversionen av Agent Kit. Dess AI-agenter använder Claude via din inloggning på claude.ai (ingen nyckel), eller Gemini Nano om den här Chrome har den. Den fullständiga versionen, med fler modeller, finns på <a href="https://toontalk.github.io/agent-construction-kit/sv/" target="_blank" rel="noopener">toontalk.github.io/agent-construction-kit/sv</a>.</p>' : "";
   let h = '<h3 style="font-size:16px;margin-bottom:8px">Hur AI-agenterna tänker</h3>' + artifactNote + '<div class="conn-list">' + conns.map(c => '<label class="conn' + (st.connection === c[0] ? " on" : "") + (c[3] ? "" : " disabled") + '"><input type="radio" name="conn" data-bind="conn" value="' + c[0] + '"' + (st.connection === c[0] ? " checked" : "") + (c[3] ? "" : " disabled") + '><span><span class="t">' + esc(c[1]) + '</span><br><span class="d">' + esc(c[2]) + '</span></span></label>').join("") + '</div>';
   const p = st.connection;
   if (p === "nano") h += '<div class="row" style="margin-top:10px"><button class="btn" data-act="test-conn">Testa anslutningen</button><span class="small" id="connResult"></span></div>';
@@ -8385,7 +8398,7 @@ async function boot() {
     const many = app.replaced.length > 1;
     setBanner("updated", "info", "<b>" + esc(app.replaced.map(x => x.title || x.id).join(" och ")) + (many ? " har nya versioner" : " har en ny version") + ".</b> " + esc(app.replaced.map(x => Seeds.WHATS_NEW[x.id] || "").filter(Boolean).join(" ")) + " " + (many ? "Dina tidigare versioner" : "Din tidigare version") + " lades åt sidan.", [{ act: "keep-old", label: many ? "Behåll mina gamla versioner som kopior" : "Behåll min gamla version som en kopia" }]);
   }
-  if (ENV.codeArtifact) { if (ARTIFACT_CONNS.indexOf(app.settings.connection) < 0) app.settings.connection = "keyless"; setBanner("code-artifact", "info", "Claude svarar här via ditt eget claude.ai-konto. Första gången agenterna tänker blir du tillfrågad om lov."); }
+  if (ENV.codeArtifact) { if (ARTIFACT_CONNS.indexOf(app.settings.connection) < 0) app.settings.connection = "keyless"; setBanner("code-artifact", "info", "Claude svarar här via ditt eget claude.ai-konto. Första gången agenterna tänker blir du tillfrågad om lov."); Adapters.getSample().then(() => { if (isWithheld()) { showWithheld(); renderSettings(); } }); }
   else if (app.settings.connection === "none") chooseFirstModel();
   renderAll();
   await Runtime.probe();
