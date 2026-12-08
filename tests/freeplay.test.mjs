@@ -193,7 +193,7 @@ export default function (T, { modelWindow, pageWindow, same }) {
     pw.__ak.openSettings();
     Array.from(pw.document.querySelectorAll('[data-act="guide"][data-id="teacher"]')).pop().click();
     const g = Array.from(pw.document.querySelectorAll(".guide")).pop();
-    const rows = g.querySelectorAll(".guide-table tr").length - 1;
+    const rows = g.querySelector(".guide-table").querySelectorAll("tr").length - 1;
     const text = g.textContent;
     return /The big idea:/.test(g.querySelector(".big-idea").textContent) && rows === 9 && g.querySelectorAll(".worlds-list > li").length === 9 && /Sessions to try/.test(text) && !/Sessions that work/.test(text) &&
       /What learners type is sent to the model's provider/.test(text) && /“What did it actually get sent\?”/.test(text) && /The AI knows/.test(text) && text.indexOf(pw.AK.Adapters.modelLabel("gemini", pw.AK.Adapters.DEFAULT_MODELS.gemini)) >= 0 &&

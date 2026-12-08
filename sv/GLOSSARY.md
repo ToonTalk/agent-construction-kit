@@ -220,3 +220,15 @@ use `plural(n, "samhälle|samhällen")` instead.)
   SEDAN DITT SENASTE SVAR”, “MÅL FÖR ETT FÖRSTA SAMHÄLLE” with “[klart]” / “[inte än]”; the Teach section's “✓ Lägg in
   den” / “✕ Nej tack”; the Repeat Catcher's slot {hälften}; ani-methods-ai's “no” slot {nej}. The Delväljare keep the
   English key in `thing` for the Director and put the Swedish word in `name`.
+
+## Added for 1.23.0 (models on the computer)
+- Model names stay as they are: Gemini Nano, Aion Instruct, Gemma 4 E2B. “built into Chrome/Edge” → “inbyggd i
+  Chrome/Edge”; “run by the page” → “körs av sidan”; “on the graphics card” → “på grafikkortet”; “on this computer” →
+  “på den här datorn”; “a small one on the computer” → “en liten på datorn”; “stronger than the small ones” → “starkare
+  än de små”.
+- “Models that run on the computer” → “Modeller som körs på datorn”; table heads “Modell”, “Var”, “Bra att veta”.
+- Edge's own words stay English, as the browser shows them: edge://flags, “Prompt API”, Enabled, Medium. “device
+  performance class” → “enhetens prestandaklass”.
+- “It reads words only: it can't see pictures.” → “Den läser bara ord: den kan inte se bilder.”; “the same answer
+  whenever it is sent the same thing” → “samma svar varje gång den får samma sak”; sizes with a decimal comma (2,3 GB).
+- “Gemini Canvas copy” → “kopian i Gemini Canvas”.

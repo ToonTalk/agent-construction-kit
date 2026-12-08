@@ -146,6 +146,7 @@ textarea.code,.code-input{font-family:var(--mono);font-size:12.5px;line-height:1
 .send-group{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;flex-wrap:wrap}.send-warn{color:var(--bad);font-size:12px;font-weight:700;white-space:normal}
 .rule-read .rule-on{flex:none;margin-top:6px}
 .variants-inside{display:grid;gap:3px;margin:6px 0 8px;padding:6px 9px;border-radius:10px;background:var(--accent-bg)}.send-parts{display:inline-flex;gap:3px}.sendp{display:inline-flex;align-items:center;gap:3px;border:1.5px solid var(--line);border-radius:999px;padding:1px 8px 1px 5px;font-size:12px;cursor:pointer;background:#fff;color:var(--ink-soft)}.sendp.on{border-color:var(--accent);background:var(--accent-bg);color:var(--ink)}.sendp input{margin:0}
+.gemma-note{margin:2px 0 0}.gemma-note summary{cursor:pointer;color:var(--ink-soft)}.gemma-note p{margin:4px 0 0 18px}
 .models-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;margin:8px 0 2px}.mpick{display:inline-flex;align-items:center;gap:5px;font-size:12.5px;font-weight:700;color:var(--ink-soft)}.mpick select{font-size:12.5px;max-width:200px}
 .conn-in{display:flex;flex-wrap:wrap;align-items:center;gap:6px}.achip.off{opacity:.55}.achip.you{border-color:#F2C9A8}
 .rule-read{display:flex;align-items:flex-start;gap:8px;border:1.5px solid var(--line);border-radius:12px;padding:7px 10px;background:#fff;font-size:13.5px;line-height:1.85}.rule-read .sentence{flex:1}.rule-read .achip{vertical-align:middle;margin:0 1px;padding:0 8px 0 5px;font-size:12.5px;line-height:1.6}.rule-read .achip .e{font-size:13px}.rule-read.off .sentence{opacity:.55}.rule-read .btn{flex:none;margin-top:3px}
@@ -448,7 +449,7 @@ textarea.logo-ta{background:#FCFBF5;border-color:#EDE6CC;font-size:12.5px;line-h
 (function (G) {
 "use strict";
 const AK = (G.AK = {});
-AK.VERSION = "1.22.1";
+AK.VERSION = "1.23.0";
 
 /* ===== SECTION: UTIL ===== */
 function fnv(str, seed) {
@@ -2726,8 +2727,23 @@ function makePretendAdapter() {
     }
   };
 }
-// Gemini Nano, built into desktop Chrome (138 and later): free, and nothing leaves the computer.
+// The AI built into the browser: free, and nothing leaves the computer. The same browser API, LanguageModel, has a
+// different model behind it in each browser: in Chrome (138 and later) it is Google's Gemini Nano, in Edge (158 and later)
+// Microsoft's Aion Instruct (Microsoft's Prompt API page, 23 November 2026). The API doesn't say which, so the kit goes by
+// the browser. The connection keeps its old name, "nano", so saved settings and societies still work.
 // The first use downloads the model, which needs a click (user activation); see nanoStatus and nanoPrepare.
+function builtIn() {
+  const nav = G.navigator || {}, ua = nav.userAgent || "";
+  const brands = ((nav.userAgentData && nav.userAgentData.brands) || []).map(b => b.brand).join(" ");
+  if (/Microsoft Edge/.test(brands) || /\bEdg\//.test(ua)) return { model: "Aion Instruct", id: "aion-instruct", browser: "Edge", maker: "Microsoft",
+    setup: "Så här slår du på den: använd Edge 158 eller senare, öppna edge://flags, sök efter ”Prompt API”, ställ den på Enabled och starta om Edge. Datorn behöver Windows 10 eller 11 eller macOS 13.3 eller senare, ungefär 20 GB ledigt utrymme och ett grafikkort med minst 3 GB minne (edge://on-device-internals ska säga att enhetens prestandaklass är Medium eller högre). Första gången laddas modellen ner." };
+  return { model: "Gemini Nano", id: "gemini-nano", browser: "Chrome", maker: "Google",
+    setup: "Den behöver Chrome 138 eller senare på en ganska kraftfull dator (inte mobil). Första gången laddas modellen ner, några gigabyte." };
+}
+const noBuiltIn = () => adapterError(builtIn().browser === "Edge" ? "Aion Instruct, AI:n som är inbyggd i Edge, är inte påslagen i den här webbläsaren. " + builtIn().setup : "Den här webbläsaren har ingen inbyggd AI-modell. Chrome (138 eller senare) på en dator har Gemini Nano, och Edge (158 eller senare) på en dator har Aion Instruct.", "config", null);
+// Edge says it can take pictures, but in Edge 158 a session that expects pictures can't start (tried 7 December 2026):
+// Aion Instruct reads words only. So the kit tries, and remembers when it can't.
+let nanoSight = null;
 const nanoApi = () => (typeof G.LanguageModel === "function" || (G.LanguageModel && typeof G.LanguageModel.create === "function") ? G.LanguageModel : null);
 async function nanoStatus(withImages) {
   const LM = nanoApi();
@@ -2740,34 +2756,134 @@ function nanoOptions(withImages) {
 // Called from a click: starts (or finishes) the download, reporting progress from 0 to 1.
 async function nanoPrepare(onProgress) {
   const LM = nanoApi();
-  if (!LM) throw adapterError("Den här webbläsaren har ingen inbyggd Gemini Nano. Den behöver Chrome 138 eller senare på en dator.", "config", null);
-  const s = await LM.create(Object.assign(nanoOptions(true), { monitor(m) { m.addEventListener("downloadprogress", e => { if (onProgress) onProgress(e.loaded); }); } }));
+  if (!LM) throw noBuiltIn();
+  const make = withImages => LM.create(Object.assign(nanoOptions(withImages), { monitor(m) { m.addEventListener("downloadprogress", e => { if (onProgress) onProgress(e.loaded); }); } }));
+  let s;
+  try { s = await make(true); nanoSight = true; }
+  catch (e) { s = await make(false); nanoSight = false; }   // words only (Aion Instruct in Edge)
   s.destroy();
 }
 function pngBlob(dataUrl) { return new Blob([b64ToBytes(String(dataUrl).split(",")[1] || "")], { type: "image/png" }); }
 async function callNano(req) {
   const LM = nanoApi();
-  if (!LM) throw adapterError("Den här webbläsaren har ingen inbyggd Gemini Nano. Den behöver Chrome 138 eller senare på en dator.", "config", null);
+  if (!LM) throw noBuiltIn();
+  const B = builtIn();
   const system = req.system + outputInstruction(req.outputFields);
   const images = req.images || [];
   const earlier = req.messages.slice(0, -1).map(m => ({ role: m.role, content: m.content }));
   const last = req.messages[req.messages.length - 1];
   const content = [{ type: "text", value: last.content }].concat(images.map(img => ({ type: "image", value: pngBlob(img) })));
-  const trace = { endpoint: "(ingen: Gemini Nano körs inuti Chrome, på den här datorn)", headers: {}, system,
+  const trace = { endpoint: "(ingen: " + B.model + " körs inuti " + B.browser + ", på den här datorn)", headers: {}, system,
     request: { initialPrompts: [{ role: "system", content: system }].concat(earlier), prompt: [{ role: "user", content: content.map(c => c.type === "image" ? { type: "image", value: "[PNG-bild, visas som miniatyr]" } : c) }] } };
+  const blind = () => adapterError(B.model + " kan inte titta på bilder i " + B.browser + ", så den här agenten kan inte se bilden den fick. Ge den en modell som ser bilder, i raden Modeller på scenen.", "cantsee", trace);
+  if (images.length && nanoSight === false) throw blind();
   const t0 = now();
   let session = null;
   try {
-    session = await withTimeout(LM.create(Object.assign(nanoOptions(images.length > 0), { initialPrompts: [{ role: "system", content: system }].concat(earlier), signal: req.signal })), 60000, "Gemini Nano startade inte. Tryck på ”Testa anslutningen” i Inställningar för att göra den redo.");
-    const raw = String(await withTimeout(session.prompt([{ role: "user", content }], { signal: req.signal }), 120000, "Gemini Nano tog för lång tid på sig att svara.") || "").trim();
+    try { session = await withTimeout(LM.create(Object.assign(nanoOptions(images.length > 0), { initialPrompts: [{ role: "system", content: system }].concat(earlier), signal: req.signal })), 60000, B.model + " startade inte. Tryck på ”Testa anslutningen” i Inställningar för att göra den redo."); }
+    catch (e) { if (images.length && e.kind !== "timeout" && !(req.signal && req.signal.aborted)) { nanoSight = false; throw blind(); } throw e; }
+    const raw = String(await withTimeout(session.prompt([{ role: "user", content }], { signal: req.signal }), 120000, B.model + " tog för lång tid på sig att svara.") || "").trim();
     trace.ms = now() - t0;
-    if (!raw) throw adapterError("Gemini Nano skickade tillbaka ett tomt svar.", "empty", trace);
-    return Object.assign(trace, { raw, model: "gemini-nano (inbyggd i Chrome)", stopReason: "", warning: "" });
+    if (!raw) throw adapterError(B.model + " skickade tillbaka ett tomt svar.", "empty", trace);
+    return Object.assign(trace, { raw, model: B.id + " (inbyggd i " + B.browser + ")", stopReason: "", warning: "" });
   } catch (e) {
     if (e.trace) throw e;
     const stopped = req.signal && req.signal.aborted;
-    throw adapterError(stopped ? "Stoppad." : e.kind === "timeout" ? e.message : "Gemini Nano kunde inte svara: " + (e.message || e) + ". Tryck på ”Testa anslutningen” i Inställningar; första gången laddar Chrome ner modellen.", stopped ? "stopped" : "nano", trace);
+    throw adapterError(stopped ? "Stoppad." : e.kind === "timeout" ? e.message : B.model + " kunde inte svara: " + (e.message || e) + ". Tryck på ”Testa anslutningen” i Inställningar; första gången laddar " + B.browser + " ner modellen.", stopped ? "stopped" : "nano", trace);
   } finally { if (session) { try { session.destroy(); } catch (e) { /* already gone */ } } }
+}
+
+// Gemma 4 E2B: Google's small open model (Apache 2.0 license), run by this page itself on the graphics card, with Google's
+// LiteRT-LM library and WebGPU (as in Harness Kit). Free, and nothing leaves the computer, like the built-in AI, but it
+// works in any browser with WebGPU and needs no switch in it. The page downloads the model once (2.3 GB), from a click in
+// Settings, and keeps it in the browser's Cache Storage; later visits load it from the disk in about 20 seconds. It looks
+// in Harness Kit's store too, so the two kits on one site share one download. The file is the one the model card names
+// for the web (the "-gpu" one, on the GPU_ARTISAN backend), with eyes: it can see pictures.
+const GEMMA = { name: "Gemma 4 E2B", lib: "https://cdn.jsdelivr.net/npm/@litert-lm/core@0.20.1/+esm",
+  url: "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it-gpu.litertlm",
+  size: 2340870772, caches: ["agent-kit-gemma", "harness-kit-gemma"], maxTokens: 8192, maxImages: 4, maxOutput: 1536 };
+// maxOutput: Gemma answers the same way every time (it doesn't sample), and now and then an answer runs on and on. Uncapped,
+// a Logo drawing once ran for three minutes before it filled the 8,192-token window (7 December 2026); 1,536 tokens is
+// about half a minute, and far more than a drawing or a story needs.
+let gemmaEngine = null, gemmaBlob = null, gemmaQueue = Promise.resolve();
+const hasGPU = () => !!(G.navigator && G.navigator.gpu);
+async function gemmaStored() {
+  if (!G.caches || typeof G.caches.open !== "function") return null;
+  for (const name of GEMMA.caches) { try { const r = await (await G.caches.open(name)).match(GEMMA.url); if (r) return r; } catch (e) { /* no store here */ } }
+  return null;
+}
+async function gemmaStatus() {
+  if (!hasGPU()) return "none";
+  if (gemmaEngine || gemmaBlob) return "available";
+  return (await gemmaStored()) ? "available" : "downloadable";
+}
+// Downloads the model once, reporting how much has come (0 to 1). With no Cache Storage it is kept for this visit only.
+async function gemmaPrepare(onProgress) {
+  if (!hasGPU()) throw adapterError("Den här webbläsaren kan inte köra " + GEMMA.name + " här: den behöver WebGPU, som Chrome och Edge på en dator har.", "config", null);
+  if (gemmaEngine || gemmaBlob || await gemmaStored()) return;
+  let cache = null;
+  try { cache = G.caches && typeof G.caches.open === "function" ? await G.caches.open(GEMMA.caches[0]) : null; } catch (e) { cache = null; }
+  let res;
+  try { res = await fetch(GEMMA.url); } catch (e) { throw adapterError(GEMMA.name + " kunde inte laddas ner: " + (e.message || e), "network", null); }
+  if (!res.ok || !res.body) throw adapterError(GEMMA.name + " kunde inte laddas ner (servern svarade " + res.status + ").", "network", null);
+  let got = 0;
+  const counted = res.body.pipeThrough(new TransformStream({ transform(chunk, ctl) { got += chunk.length; if (onProgress) onProgress(Math.min(1, got / GEMMA.size)); ctl.enqueue(chunk); } }));
+  try {
+    if (cache) {
+      if (G.navigator.storage && G.navigator.storage.persist) G.navigator.storage.persist().catch(() => {});
+      await cache.put(GEMMA.url, new Response(counted, { headers: { "content-type": "application/octet-stream", "content-length": String(GEMMA.size) } }));
+    } else gemmaBlob = await new Response(counted).blob();
+  } catch (e) { throw adapterError(GEMMA.name + " kunde inte sparas i den här webbläsaren: " + (e.message || e) + ". Den behöver ungefär 2,5 GB ledigt utrymme.", "network", null); }
+}
+function loadGemma() {
+  if (!gemmaEngine) gemmaEngine = (async () => {
+    let model = gemmaBlob;
+    if (!model) { const r = await gemmaStored(); if (!r) throw adapterError(GEMMA.name + " finns inte på den här datorn än. En vuxen kan ladda ner den en gång i ⚙️ Inställningar, med ”Testa anslutningen” (2,3 GB).", "gemma", null); model = await r.blob(); }
+    const L = GEMMA.library || await import(GEMMA.lib);   // GEMMA.library: the tests' stand-in for LiteRT-LM
+    return L.Engine.create({ model, backend: L.Backend.GPU_ARTISAN, mainExecutorSettings: { maxNumTokens: GEMMA.maxTokens, maxNumImages: GEMMA.maxImages }, visionBackend: L.Backend.GPU });
+  })().catch(e => { gemmaEngine = null; throw e.kind ? e : adapterError(GEMMA.name + " kunde inte starta: " + (e.message || e), "gemma", null); });
+  return gemmaEngine;
+}
+// Each call is a new conversation: the system prompt and earlier turns go first (its preface), then the message, with any
+// pictures. The graphics card answers one at a time, so calls wait their turn.
+function callGemma(req) {
+  const turn = gemmaQueue.then(() => gemmaOnce(req));
+  gemmaQueue = turn.catch(() => {});
+  return turn;
+}
+async function gemmaOnce(req) {
+  const system = req.system + outputInstruction(req.outputFields);
+  const images = (req.images || []).slice(-GEMMA.maxImages);
+  const earlier = req.messages.slice(0, -1).map(m => ({ role: m.role === "assistant" ? "assistant" : "user", content: m.content }));
+  const last = req.messages[req.messages.length - 1];
+  const preface = { messages: [{ role: "system", content: system }].concat(earlier) };
+  const trace = { endpoint: "(ingen: " + GEMMA.name + " körs i den här sidan, på datorns grafikkort)", headers: {}, system,
+    request: { preface, message: { role: "user", content: images.map(() => ({ type: "image", data: "[PNG-bild, visas som miniatyr]" })).concat([{ type: "text", text: last.content }]) } } };
+  const t0 = now();
+  let conv = null;
+  const stop = () => { if (conv) { try { conv.cancel(); } catch (e) { /* done */ } } };
+  try {
+    if (req.signal && req.signal.aborted) throw adapterError("Stoppad.", "stopped", trace);
+    const engine = await withTimeout(loadGemma(), 180000, GEMMA.name + " tog för lång tid på sig att starta på grafikkortet.");
+    const cap = Math.min(req.maxTokens || GEMMA.maxOutput, GEMMA.maxOutput);
+    conv = await engine.createConversation({ preface, sessionConfig: { maxOutputTokens: cap } });
+    if (req.signal) req.signal.addEventListener("abort", stop);
+    const msg = images.length ? { role: "user", content: images.map(img => ({ type: "image", data: pngBlob(img) })).concat([{ type: "text", text: last.content }]) } : { role: "user", content: last.content };
+    const r = await withTimeout(conv.sendMessage(msg), 180000, GEMMA.name + " tog för lång tid på sig att svara.");
+    const raw = ((r && r.content) || []).map(p => p.text || "").join("").trim();
+    trace.ms = now() - t0;
+    if (!raw) throw adapterError(GEMMA.name + " skickade tillbaka ett tomt svar.", "empty", trace);
+    const cut = raw.length >= cap * 3.2;   // about 4 characters a token: an answer this long most likely hit the cap
+    return Object.assign(trace, { raw, model: "gemma-4-e2b (i den här sidan)", stopReason: cut ? "max_tokens" : "", warning: [cut ? "Svaret klipptes troligen av för att det blev för långt." : "", (req.images || []).length > images.length ? GEMMA.name + " fick bara se de sista " + images.length + " bilderna." : ""].filter(Boolean).join(" ") });
+  } catch (e) {
+    if (e.trace) throw e;
+    const stopped = req.signal && req.signal.aborted;
+    if (e.kind && !stopped) { e.trace = trace; throw e; }
+    throw adapterError(stopped ? "Stoppad." : e.kind === "timeout" ? e.message : GEMMA.name + " kunde inte svara: " + (e.message || e) + ". Tryck på ”Testa anslutningen” i Inställningar.", stopped ? "stopped" : "gemma", trace);
+  } finally {
+    if (req.signal) req.signal.removeEventListener("abort", stop);
+    if (conv) { try { await conv.delete(); } catch (e) { /* already gone */ } }
+  }
 }
 function makeAdapter(settings) {
   const s = settings || {};
@@ -2807,7 +2923,8 @@ function makeAdapter(settings) {
   };
   if (conn === "gemini") return { id: "gemini", label: "Gemini (din Google-nyckel)", call: async req => finishCall(await callGemini(req, { key: keys.gemini, model: models.gemini || DEFAULT_MODELS.gemini }), req) };
   if (conn === "openai") return { id: "openai", label: "OpenAI (din nyckel)", call: async req => finishCall(await callOpenAI(req, { key: keys.openai, model: models.openai || DEFAULT_MODELS.openai }), req) };
-  if (conn === "nano") return { id: "nano", label: "Gemini Nano (inbyggd i Chrome)", call: async req => finishCall(await callNano(req), req) };
+  if (conn === "nano") return { id: "nano", label: builtIn().model + " (inbyggd i " + builtIn().browser + ")", call: async req => finishCall(await callNano(req), req) };
+  if (conn === "gemma") return { id: "gemma", label: GEMMA.name + " (i den här sidan, på grafikkortet)", call: async req => finishCall(await callGemma(req), req) };
   if (conn === "pretend") return makePretendAdapter();   // scripted stand-ins: used by the tests, not offered to learners
   return { id: "none", label: "ingen modell än", async call() { throw adapterError("Ingen modell är ansluten än. Välj en i ⚙️ Inställningar.", "config", null); } };
 }
@@ -2822,9 +2939,12 @@ async function probeAdapter(adapter, signal) {
 }
 // Saved settings that still name 1.0's (expensive or retired) defaults get the new cheap ones; a model you typed yourself stays.
 // A short name for a connection and model, like "Gemini 3.8 Flash" or "Claude Sonnet 5.5 (keyless)".
-const CONN_NAMES = { keyless: "Claude", anthropic: "Claude", gemini: "Gemini", openai: "OpenAI", nano: "Gemini Nano", pretend: "Låtsasagenter", none: "ingen modell" };
+const CONN_NAMES = { keyless: "Claude", anthropic: "Claude", gemini: "Gemini", openai: "OpenAI", gemma: GEMMA.name, pretend: "Låtsasagenter", none: "ingen modell" };
+// Connections whose model has no name to choose: one model each, on this computer.
+const ONE_MODEL = ["nano", "gemma", "pretend", "none"];
 function modelLabel(conn, model) {
-  if (conn === "nano" || conn === "pretend" || conn === "none") return CONN_NAMES[conn];
+  if (conn === "nano") return builtIn().model;
+  if (ONE_MODEL.indexOf(conn) >= 0) return CONN_NAMES[conn];
   const m = model || DEFAULT_MODELS[conn] || "";
   const pick = (MODEL_CHOICES[conn] || []).find(c => c[0] === m);
   const name = pick ? pick[1].split(" · ")[0].replace(/ \(beprövad[^)]*\)/, "") : (CONN_NAMES[conn] || conn) + " " + m;
@@ -2835,7 +2955,7 @@ function updateSavedModels(models) {
   for (const p of Object.keys(OLD_DEFAULT_MODELS)) if (OLD_DEFAULT_MODELS[p].indexOf(out[p]) >= 0) out[p] = DEFAULT_MODELS[p];
   return out;
 }
-AK.Adapters = { makeAdapter, makePretendAdapter, probeAdapter, nanoStatus, nanoPrepare, parseReply, outputInstruction, anthropicMessages, redactImages, updateSavedModels, modelLabel, MODEL_CHOICES, DEFAULT_MODELS, KEYLESS_MODEL, ANTHROPIC_FALLBACK_MODEL, FIELD_TYPES };
+AK.Adapters = { makeAdapter, makePretendAdapter, probeAdapter, nanoStatus, nanoPrepare, builtIn, GEMMA, gemmaStatus, gemmaPrepare, ONE_MODEL, parseReply, outputInstruction, anthropicMessages, redactImages, updateSavedModels, modelLabel, MODEL_CHOICES, DEFAULT_MODELS, KEYLESS_MODEL, ANTHROPIC_FALLBACK_MODEL, FIELD_TYPES };
 
 /* ===== SECTION: LIBRARY (shipped programmed agents — Appendix A, with hand-authored line maps) ===== */
 const LIB = {};
@@ -5789,12 +5909,12 @@ const SEED_VERSIONS = { telephone: 4, pebbles: 7, secret: 6, lost: 6, story: 4, 
 const WHATS_NEW = { telephone: "Teckningarna görs i Logo nu, och körningarna är kortare.", pebbles: "Varje Domare har fler scenarier, som följer dess inställningar; Kritikern pratar bara om stenarna; och Ögonen bryr sig inte om lösa linjer, precis som Domaren.", secret: "Väktarens egen hemlighet är 83 nu, och du kan skriva in en hemlighet på scenen.", lost: "Hittaren kan säga “ingenting”, och det finns en fråga om en leksaksrobot.", story: "En ny fråga om Boken, och loggen visar nu varje mening som Boken lägger till, och vilken mening varje kontroll gäller." };
 // What a microworld needs before it can run. Small Helper, Big Helper compares two models, so it needs two.
 const WORLD_NEEDS = { helpers: { models: 2, why: "Den jämför en liten modell med en stor, så den behöver två modeller, och bara en är inställd." } };
-// Which model suits each microworld, from testing with Gemini Nano (October 2026). strong: agents a small model lets down.
+// Which model suits each microworld, from testing with Gemini Nano (October 2026). strong: agents a small model lets down. {builtin} is the browser's own model (Gemini Nano in Chrome, Aion Instruct in Edge).
 const MODEL_ADVICE = {
-  telephone: { text: "Vilken modell? En som skriver Logo och ser bilder bra. Gemini Nano misslyckas oftast här innan det finns något att studera.", strong: ["artist", "describer"] },
-  secret: { text: "Vilken modell? Gemini Nano räcker: Gissaren behöver bara säga ett tal. Därför är det här ett bra ställe att se vad en anteckningsbok tillför.", strong: [] },
-  lost: { text: "Vilken modell? Något starkare än Gemini Nano för Tecknaren och Hittaren: Nano kan ofta inte rita eller namnge en sak tillräckligt bra för att den ska gå att sortera.", strong: ["drawer", "finder"] },
-  story: { text: "Vilken modell? Vilken som helst duger, till och med Gemini Nano: lärdomen ligger i vad varje skribent kan se, inte i hur smart den är.", strong: [] },
+  telephone: { text: "Vilken modell? En som skriver Logo och ser bilder bra. En liten modell, som {builtin}, misslyckas oftast här innan det finns något att studera.", strong: ["artist", "describer"] },
+  secret: { text: "Vilken modell? En liten, som {builtin}, räcker: Gissaren behöver bara säga ett tal. Därför är det här ett bra ställe att se vad en anteckningsbok tillför.", strong: [] },
+  lost: { text: "Vilken modell? Något starkare än {builtin} för Tecknaren och Hittaren: en liten modell kan ofta inte rita eller namnge en sak tillräckligt bra för att den ska gå att sortera.", strong: ["drawer", "finder"] },
+  story: { text: "Vilken modell? Vilken som helst duger, till och med {builtin}: lärdomen ligger i vad varje skribent kan se, inte i hur smart den är.", strong: [] },
   eyes3: { text: "Vilken modell? Om fler än en är inställd, ge de tre Ögonen olika modeller i raden Modeller: tre kopior av samma modell gör ofta samma misstag.", strong: ["designer"] },
   fool: { text: "Vilken modell? En stark för Skojaren, som måste skriva klurig Logo. Prova sedan en annan modell för Ögonen.", strong: ["trickster", "eyes"] },
   helpers: { text: "Vilken modell? Ge Lilla formgivaren din billigaste modell och Stora formgivaren din starkaste, i raden Modeller på scenen. Antalet anrop på agentknapparna visar vem som gjorde jobbet.", strong: ["big"] },
@@ -7705,7 +7825,7 @@ const HELPER_SYSTEM = PREAMBLE +
   "Fakta om kitet:\n" +
   "- 🔍 Titta inuti visar alla agenter och alla regler. Klicka på en agent (där, eller på dess knapp på scenen) för att öppna dess redigerare och ändra den. En agents redigerare visar också dess Kopplingar: vilka agenter som kan skicka meddelanden till den, och dess egna regler, som kan ändras där.\n" +
   "- En regel säger: när en agent svarar, och om något är sant, skicka dess ord, dess data och/eller dess bild till en annan agent. Regler visas som meningar med agentknappar. Bocken framför en regel slår på eller av den (en avslagen regel är grå). ✎ Ändra visar dess reglage (tre kryssrutor för vad som ska skickas), och ✓ Klar lägger tillbaka den. Vissa mikrovärldar har brytare med ett klick, ovanför reglerna och på scenen, som ändrar flera regler på en gång (i Stenutmaningen: Prickräknaren räknar i stället för Ögonen).\n" +
-  "- Modeller: en vuxen lägger till modeller (och eventuella nycklar) i ⚙️ Inställningar. När mer än en modell är inställd väljer eleven själv vilken modell varje AI-agent använder, utan Inställningar: i raden Modeller på scenen, under agentknapparna, eller i agentens redigerare under “Dess modell”. Avsnittet MODELLER nedan säger vad som är inställt nu.\n" +
+  "- Modeller: en vuxen lägger till modeller (och eventuella nycklar) i ⚙️ Inställningar. När mer än en modell är inställd väljer eleven själv vilken modell varje AI-agent använder, utan Inställningar: i raden Modeller på scenen, under agentknapparna, eller i agentens redigerare under “Dess modell”. Avsnittet MODELLER nedan säger vad som är inställt nu. Gemini Nano (inbyggd i Chrome), Aion Instruct (inbyggd i Edge) och Gemma 4 E2B (körs av sidan på grafikkortet) är små modeller på datorn: gratis, och ingenting lämnar den, men de gör fler misstag; Aion Instruct kan inte se bilder; Gemmas första svar varje gång sidan öppnas är långsamt (ungefär 20 sekunder), och en vuxen laddar ner den en gång i Inställningar (2,3 GB).\n" +
   "- “🙋 Spela själv som …” på scenen låter eleven ta en agents plats i körningen och svara i stället för den.\n" +
   "- ▶ Kör, ⏭ Steg (ett meddelande i taget), ↺ Börja om och rutan för antal omgångar finns på scenen. Loggen visar varje meddelande; “Visa alla tekniska detaljer” visar exakt vad en modell fick.\n" +
   "- En programmerad agents redigerare visar vad den Får, Säger och Minns (uträknat från dess scenarier, eller skrivet av eleven som de första raderna i dess pseudokod); översättaren håller sig till det. “↩ Gå tillbaka till versionen som körs” ångrar en ändring som inte har översatts.\n" +
@@ -8187,7 +8307,7 @@ const LS_KEY = "agentkit.v1.sv";   // a translated copy uses its own key (agentk
 const PAGE_LANG = document.documentElement.lang || "en";
 // The languages Agent Kit has been made in (Settings → Other languages). A new copy adds itself here, and to the main release.
 const LANGUAGES = [{ code: "en", name: "English", path: "" }, { code: "sv", name: "Svenska", path: "sv/" }];
-// The claude.ai artifact build (tools/build_artifact.py sets this true): only keyless Claude, and Gemini Nano where Chrome has it.
+// The claude.ai artifact build (tools/build_artifact.py sets this true): only keyless Claude, and the browser's own model where it has one.
 const ARTIFACT_BUILD = false;
 const ARTIFACT_CONNS = ["keyless", "nano"];
 // The making-of page sits at the site's top level, next to the English page.
@@ -8201,13 +8321,13 @@ function defaultSettings() {
 }
 // More models: each is a connection and a model ({connection: "gemini", model: "gemini-3.8-flash"}). The main one is
 // settings.connection; an agent that names another (agent.model = "gemini:gemini-3.8-flash") uses that one.
-const EXTRA_CONNS = ["nano", "keyless", "anthropic", "gemini", "openai"];
+const EXTRA_CONNS = ["nano", "gemma", "keyless", "anthropic", "gemini", "openai"];
 const needsKey = c => c === "anthropic" || c === "gemini" || c === "openai";
 function sanitizeExtra(list) {
-  return (Array.isArray(list) ? list : []).filter(x => x && EXTRA_CONNS.indexOf(x.connection) >= 0).slice(0, 6).map(x => ({ connection: x.connection, model: x.connection === "nano" ? "" : util.cleanName(x.model || "", 80) }));
+  return (Array.isArray(list) ? list : []).filter(x => x && EXTRA_CONNS.indexOf(x.connection) >= 0).slice(0, 6).map(x => ({ connection: x.connection, model: Adapters.ONE_MODEL.indexOf(x.connection) >= 0 ? "" : util.cleanName(x.model || "", 80) }));
 }
 function refOf(conn, model) {
-  const m = conn === "nano" || conn === "pretend" || conn === "none" ? "" : (model || Adapters.DEFAULT_MODELS[conn] || "");
+  const m = Adapters.ONE_MODEL.indexOf(conn) >= 0 ? "" : (model || Adapters.DEFAULT_MODELS[conn] || "");
   return { key: conn + (m ? ":" + m : ""), connection: conn, model: m, label: Adapters.modelLabel(conn, m) };
 }
 function modelRefs() {
@@ -8657,15 +8777,17 @@ function renderBanners() {
   host.innerHTML = list.map(b => '<div class="banner ' + b.kind + '" role="status"><div class="grow">' + b.html + '</div>' + b.actions.map(a => '<button class="btn tiny" data-act="' + esc(a.act) + '">' + esc(a.label) + '</button>').join("") + '<button class="icon-btn" data-act="banner-close" data-id="' + esc(b.id) + '" aria-label="Stäng">✕</button></div>').join("");
 }
 const nanoHere = () => !!Adapters.nanoStatus && typeof window.LanguageModel !== "undefined";
+const BI = () => Adapters.builtIn();   // the browser's own model: Gemini Nano in Chrome, Aion Instruct in Edge
+const builtInWords = t => String(t || "").split("{builtin}").join(BI().model);
 function noModelBanner() {
-  setBanner("no-model", "info", "<b>Ingen modell är ansluten än</b>, så agenterna kan inte tänka. Välj en i ⚙️ Inställningar: Claude, Gemini eller OpenAI med din egen nyckel" + (nanoHere() ? ", eller Gemini Nano, som är gratis och inbyggd i den här Chrome" : "") + ".", [{ act: "settings", label: "Inställningar" }]);
+  setBanner("no-model", "info", "<b>Ingen modell är ansluten än</b>, så agenterna kan inte tänka. Välj en i ⚙️ Inställningar: Claude, Gemini eller OpenAI med din egen nyckel" + (nanoHere() ? ", eller " + BI().model + ", som är gratis och inbyggd i den här " + BI().browser : "") + ".", [{ act: "settings", label: "Inställningar" }]);
 }
-// With no model chosen, use Gemini Nano if Chrome already has it; otherwise ask.
+// With no model chosen, use the browser's own model (Gemini Nano in Chrome, Aion Instruct in Edge) if it has it; otherwise ask.
 async function chooseFirstModel() {
   if (nanoHere() && await Adapters.nanoStatus(true) === "available") {
     app.settings.connection = "nano";
     save(); renderAll();
-    toast("Använder Gemini Nano, som är inbyggd i Chrome. I Inställningar finns andra modeller.");
+    toast("Använder " + BI().model + ", som är inbyggd i " + BI().browser + ". I Inställningar finns andra modeller.");
     return;
   }
   noModelBanner();
@@ -8678,7 +8800,8 @@ function handleCallError(entry) {
     setBanner("keyless", "bad", "<b>Claude svarar inte här.</b> Om du är utloggad från claude.ai, logga in och tryck sedan på <b>webbläsarens</b> knapp för att ladda om (inte en knapp på den här sidan). Eller välj en annan modell i Inställningar.", [{ act: "settings", label: "Inställningar" }, { act: "test-conn", label: "Testa igen" }]);
   else if (kind === "auth") setBanner("auth", "bad", "<b>Modellen släppte inte in oss.</b> Kontrollera API-nyckeln i Inställningar.", [{ act: "settings", label: "Inställningar" }]);
   else if (kind === "network" && liveConnection()) setBanner("net", "warn", "<b>Det gick inte att nå modellen.</b> Kontrollera din anslutning, eller välj en annan modell i Inställningar.", [{ act: "settings", label: "Inställningar" }]);
-  else if (kind === "nano") setBanner("nano", "warn", "<b>Gemini Nano är inte redo.</b> Tryck på “Testa anslutningen” i Inställningar. Första gången laddar Chrome ner modellen.", [{ act: "settings", label: "Inställningar" }]);
+  else if (kind === "nano") setBanner("nano", "warn", "<b>" + esc(BI().model) + " är inte redo.</b> Tryck på ”Testa anslutningen” i Inställningar. Första gången laddar " + BI().browser + " ner modellen.", [{ act: "settings", label: "Inställningar" }]);
+  else if (kind === "gemma") setBanner("gemma", "warn", "<b>" + esc(Adapters.GEMMA.name) + " är inte redo.</b> Tryck på ”Testa anslutningen” i Inställningar. Första gången laddar den ner modellen (2,3 GB).", [{ act: "settings", label: "Inställningar" }]);
   else if (kind === "config") noModelBanner();
 }
 
@@ -8845,7 +8968,7 @@ function renderWorlds() {
   const chip = $("#modeChip");
   if (chip) {
     const c = app.settings.connection;
-    const label = c === "none" ? "Ingen modell än" : c === "pretend" ? "Skriptade ersättare" : c === "nano" ? "Gemini Nano · i Chrome" : c === "keyless" ? "Claude · ingen nyckel" : c === "anthropic" ? "Claude · din nyckel" : c === "gemini" ? "Gemini · din nyckel" : "OpenAI · din nyckel";
+    const label = c === "none" ? "Ingen modell än" : c === "pretend" ? "Skriptade ersättare" : c === "nano" ? BI().model + " · i " + BI().browser : c === "gemma" ? Adapters.GEMMA.name + " · på den här datorn" : c === "keyless" ? "Claude · ingen nyckel" : c === "anthropic" ? "Claude · din nyckel" : c === "gemini" ? "Gemini · din nyckel" : "OpenAI · din nyckel";
     const cs = liveConnection() ? connState() : "";
     chip.className = "mode-chip " + (!liveConnection() ? "pretend" : cs === "ok" ? "live" : cs === "failed" ? "failed" : "untested");
     const more = modelRefs().length - 1;
@@ -8979,12 +9102,14 @@ const questionsFor = s => (s.questions || []).concat(modelRefs().length > 1 && s
 function modelAdviceHTML(s) {
   const adv = isMicroworld(s.id) && Seeds.MODEL_ADVICE[s.id];
   if (!adv) return "";
-  let h = '<p class="model-note">💡 ' + esc(adv.text) + '</p>';
-  const weak = (adv.strong || []).map(id => Society.agentById(s, id)).filter(a => a && a.kind === "model" && !a.human && (refOfAgent(a) || {}).connection === "nano");
+  let h = '<p class="model-note">💡 ' + esc(builtInWords(adv.text)) + '</p>';
+  const small = r => !!r && (r.connection === "nano" || r.connection === "gemma");   // the small models that run on this computer
+  const weak = (adv.strong || []).map(id => Society.agentById(s, id)).filter(a => a && a.kind === "model" && !a.human && small(refOfAgent(a)));
   if (weak.length) {
     const names = weak.map(a => a.name).join(" och ");
-    const better = modelRefs().some(r => r.connection !== "nano");   // a grown-up already added a stronger one
-    h += '<div class="warnline">' + esc(names.charAt(0).toUpperCase() + names.slice(1)) + ' använder Gemini Nano. ' + (better ? "Välj en starkare modell åt " + (weak.length === 1 ? "den" : "dem") + " i raden Modeller på scenen." : 'En vuxen kan lägga till en starkare modell i ⚙️ Inställningar, under “Fler modeller”. <button class="btn tiny" data-act="settings">Inställningar</button>') + '</div>';
+    const better = modelRefs().some(r => !small(r));   // a grown-up already added a stronger one
+    const used = Array.from(new Set(weak.map(a => refOfAgent(a).label))).join(" och ");
+    h += '<div class="warnline">' + esc(names.charAt(0).toUpperCase() + names.slice(1)) + ' använder ' + esc(used) + ', en liten modell. ' + (better ? "Välj en starkare modell åt " + (weak.length === 1 ? "den" : "dem") + " i raden Modeller på scenen." : 'En vuxen kan lägga till en starkare modell i ⚙️ Inställningar, under ”Fler modeller”. <button class="btn tiny" data-act="settings">Inställningar</button>') + '</div>';
   }
   return h;
 }
@@ -9144,7 +9269,14 @@ function modelsRowHTML(s) {
   return '<div class="models-row"><span class="small muted">Modeller:</span>' + ms.map(a => {
     const own = (refOfAgent(a) || refs[0]).key;
     return '<label class="mpick"><span>' + esc(a.emoji + " " + a.name) + '</span><select data-bind="stage-model" data-id="' + esc(a.id) + '" aria-label="Modell för ' + esc(a.name) + '">' + refs.map(r => '<option value="' + esc(r.key) + '"' + sel(r.key === own) + '>' + esc(r.label) + '</option>').join("") + '</select></label>';
-  }).join("") + '</div>';
+  }).join("") + '</div>' + (refs.some(r => r.connection === "gemma") ? gemmaNoteHTML(ms.some(a => (refOfAgent(a) || {}).connection === "gemma")) : "");
+}
+// What choosing Gemma means, honestly: a line, and the details when it is opened.
+function gemmaNoteHTML(inUse) {
+  const G = Adapters.GEMMA;
+  return '<details class="gemma-note small"><summary>💻 ' + esc(G.name) + (inUse ? " körs på den här datorn: dess första svar är långsamt." : " körs på den här datorn.") + '</summary><p class="hint">Den är gratis, och ingenting lämnar den här datorn. ' +
+    (gemmaState === "downloadable" ? "<b>Den är inte nedladdad än:</b> en vuxen laddar ner den en gång i ⚙️ Inställningar, med ”Testa anslutningen” (2,3 GB). " : "Första gången laddar en vuxen ner den i ⚙️ Inställningar (2,3 GB), och den här webbläsaren sparar den. ") +
+    "Varje gång sidan öppnas är dess första svar långsamt: ungefär 20 sekunder att starta på grafikkortet. Sedan tar ett svar en sekund eller två (en Logo-teckning ungefär 2 sekunder). Den svarar en agent i taget, och ger samma svar varje gång den får samma sak. Det är en liten modell, så den gör fler misstag än de stora.</p></details>";
 }
 // How many model calls each agent made in this run, and how long they took.
 function callCounts(trace) {
@@ -10201,9 +10333,21 @@ function openSettings() {
   app.ui.settingsModal = openModal({ title: "⚙️ Inställningar", onClose: () => { app.ui.settingsModal = null; renderWorlds(); } });
   renderSettings();
 }
+// Gemma 4 E2B: Google's small open model, which the page itself runs on the graphics card (WebGPU), in Chrome or Edge.
+const gpuHere = () => !!(navigator && navigator.gpu);
+let gemmaState = "";   // "available" (downloaded), "downloadable", "none" (no WebGPU), or "" (not asked yet)
+function refreshGemmaState(then) { Adapters.gemmaStatus().then(v => { const changed = v !== gemmaState; gemmaState = v; if (changed && then) then(); }); }
+function gemmaWords() {
+  if (ENV.artifact) return "Inte i en claude.ai-artefakt: den laddar ner 2,3 GB från en annan webbplats.";
+  if (!gpuHere()) return "Kräver WebGPU, som Chrome och Edge på en dator har.";
+  return "Googles lilla öppna modell, som den här sidan kör på grafikkortet. Gratis, och ingenting lämnar den här datorn. Det är en liten modell, så den gör fler misstag; den ser bilder. " +
+    (gemmaState === "available" ? "Nedladdad." : "Första gången laddar ”Testa anslutningen” ner den (2,3 GB) och sparar den i den här webbläsaren.") +
+    " Vid varje besök är dess första svar långsamt (ungefär 20 sekunder att starta); sedan tar ett svar en sekund eller två.";
+}
 function connList(st) {
-  return (ARTIFACT_BUILD ? list => list.filter(c => c[0] === "keyless" || (c[0] === "nano" && nanoHere())) : list => list)([
-    ["nano", "Gemini Nano, inbyggd i Chrome", nanoHere() ? "Gratis, och ingenting lämnar den här datorn. Det är en liten modell, så den gör fler misstag. Första gången laddar Chrome ner den (några GB). Chrome pausar den när fliken är dold, så håll fliken framme under en körning." : "Kräver Chrome 138 eller senare på en ganska kraftfull dator (inte mobil).", nanoHere() || st.connection === "nano"],
+  return (ARTIFACT_BUILD ? list => list.filter(c => c[0] === "keyless" || (c[0] === "nano" && nanoHere())) : list => list)([   // no Gemma in the artifact: it can't download
+    ["nano", BI().model + ", inbyggd i " + BI().browser, nanoHere() ? "Gratis, och ingenting lämnar den här datorn. Det är en liten modell, så den gör fler misstag." + (BI().browser === "Edge" ? " Den läser bara ord: den kan inte se bilder." : "") + " Första gången laddar " + BI().browser + " ner den (några GB). Webbläsaren pausar den när fliken är dold, så håll fliken framme under en körning." : BI().browser === "Edge" ? "Inte påslagen i den här Edge än. " + BI().setup : "Kräver Chrome 138 eller senare på en ganska kraftfull dator (inte mobil), eller Aion Instruct i Edge 158 eller senare.", nanoHere() || st.connection === "nano"],
+    ["gemma", Adapters.GEMMA.name + ", som den här sidan kör", gemmaWords(), !ENV.artifact && (gpuHere() || st.connection === "gemma")],
     ["keyless", "Claude, i en chatt på claude.ai", ENV.chatArtifact ? "Ingen nyckel behövs: den använder din inloggning på claude.ai, och bilder skickas också." : "Fungerar bara när sidan körs som en artefakt i en chatt på claude.ai." + (ENV.codeArtifact ? " En publicerad artefakt kan inte göra de här anropen." : ""), ENV.chatArtifact || st.connection === "keyless"],
     ["anthropic", "Claude, med din Anthropic-nyckel", ENV.codeArtifact ? "Blockerad i publicerade artefakter." : ENV.chatArtifact ? "Fungerar här också; anropen går direkt från den här sidan till Anthropic." : "Anropen går direkt från den här sidan till Anthropic.", !ENV.codeArtifact],
     ["gemini", "Gemini, med din Google-nyckel", ENV.artifact ? "Blockerad i artefakter på claude.ai: öppna sidan från GitHub Pages eller som fil för att använda den." : "Anropen går direkt från den här sidan till Google.", !ENV.artifact],
@@ -10215,10 +10359,10 @@ function renderSettings() {
   if (!m) return;
   const st = app.settings;
   const conns = connList(st);
-  const artifactNote = ARTIFACT_BUILD ? '<p class="hint">Det här är claude.ai-artefaktversionen av Agent Kit. Dess AI-agenter använder Claude via din inloggning på claude.ai (ingen nyckel), eller Gemini Nano om den här Chrome har den. Den fullständiga versionen, med fler modeller, finns på <a href="https://toontalk.github.io/agent-construction-kit/sv/" target="_blank" rel="noopener">toontalk.github.io/agent-construction-kit/sv</a>.</p>' : "";
+  const artifactNote = ARTIFACT_BUILD ? '<p class="hint">Det här är claude.ai-artefaktversionen av Agent Kit. Dess AI-agenter använder Claude via din inloggning på claude.ai (ingen nyckel), eller ' + esc(BI().model) + ' om den här ' + BI().browser + ' har den. Den fullständiga versionen, med fler modeller, finns på <a href="https://toontalk.github.io/agent-construction-kit/sv/" target="_blank" rel="noopener">toontalk.github.io/agent-construction-kit/sv</a>.</p>' : "";
   let h = '<h3 style="font-size:16px;margin-bottom:8px">Hur AI-agenterna tänker</h3>' + artifactNote + '<div class="conn-list">' + conns.map(c => '<label class="conn' + (st.connection === c[0] ? " on" : "") + (c[3] ? "" : " disabled") + '"><input type="radio" name="conn" data-bind="conn" value="' + c[0] + '"' + (st.connection === c[0] ? " checked" : "") + (c[3] ? "" : " disabled") + '><span><span class="t">' + esc(c[1]) + '</span><br><span class="d">' + esc(c[2]) + '</span></span></label>').join("") + '</div>';
   const p = st.connection;
-  if (p === "nano") h += '<div class="row" style="margin-top:10px"><button class="btn" data-act="test-conn">Testa anslutningen</button><span class="small" id="connResult"></span></div>';
+  if (p === "nano" || p === "gemma") h += '<div class="row" style="margin-top:10px"><button class="btn" data-act="test-conn">Testa anslutningen</button><span class="small" id="connResult"></span></div>';
   else if (p !== "none" && p !== "pretend") {
     const choices = Adapters.MODEL_CHOICES[p] || [];
     h += '<div class="form-grid" style="margin-top:12px">';
@@ -10253,6 +10397,7 @@ function renderSettings() {
   h += '<div class="section small muted">Agent Kit ' + esc(AK.VERSION) + ' · <button class="btn tiny ghost" data-act="copy-link">Kopiera länken till projektet</button></div>';
   const focusId = document.activeElement && document.activeElement.id;
   m.body.innerHTML = h;
+  if (gpuHere() && !ENV.artifact) refreshGemmaState(renderSettings);
   if (focusId) { const f = document.getElementById(focusId); if (f && f.focus) f.focus(); }
 }
 function moreModelsHTML(st) {
@@ -10263,28 +10408,38 @@ function moreModelsHTML(st) {
     extra.map((x, i) => '<div class="extra"><b>' + esc(Adapters.modelLabel(x.connection, x.model)) + '</b>' + (needsKey(x.connection) && !st.keys[x.connection] ? '<span class="badge warn">behöver en nyckel</span>' : "") + '<span class="grow"></span><span class="small" id="extraResult' + i + '"></span><button class="btn tiny" data-act="test-extra" data-i="' + i + '">Testa</button><button class="btn tiny danger" data-act="del-extra" data-i="' + i + '">Ta bort</button></div>').join("") + '</div>';
   h += '<div class="add-model row"><select class="field" data-bind="add-conn" aria-label="Lägg till en modell"><option value="">＋ Lägg till en modell…</option>' + connList(st).filter(c => c[3] && c[0] !== "pretend").map(c => '<option value="' + c[0] + '"' + sel(add.connection === c[0]) + '>' + esc(c[1]) + '</option>').join("") + '</select>';
   if (add.connection) {
-    if (add.connection !== "nano") h += '<input class="field" id="addModelIn" data-bind="add-model" value="' + esc(add.model || Adapters.DEFAULT_MODELS[add.connection] || "") + '" spellcheck="false" autocomplete="off" placeholder="skriv vilket modellnamn som helst" aria-label="Modellnamn (vilket som helst)">';
+    if (Adapters.ONE_MODEL.indexOf(add.connection) < 0) h += '<input class="field" id="addModelIn" data-bind="add-model" value="' + esc(add.model || Adapters.DEFAULT_MODELS[add.connection] || "") + '" spellcheck="false" autocomplete="off" placeholder="skriv vilket modellnamn som helst" aria-label="Modellnamn (vilket som helst)">';
     if (needsKey(add.connection) && !st.keys[add.connection]) h += '<input class="field" type="password" autocomplete="off" data-bind="key" data-id="' + add.connection + '" placeholder="klistra in din nyckel" aria-label="Nyckel">';
     h += '<button class="btn primary" data-act="add-extra">Lägg till</button>';
   }
   h += '</div>';
-  if (add.connection && add.connection !== "nano") h += '<div class="picks"><span class="small muted">Skriv vilket modellnamn som helst, eller välj en:</span>' + (Adapters.MODEL_CHOICES[add.connection] || []).map(c => '<button class="pick' + ((add.model || Adapters.DEFAULT_MODELS[add.connection]) === c[0] ? " on" : "") + '" data-act="pick-add-model" data-model="' + esc(c[0]) + '" title="' + esc(c[0]) + '">' + esc(c[1]) + '</button>').join("") + '</div>';
+  if (add.connection && Adapters.ONE_MODEL.indexOf(add.connection) < 0) h += '<div class="picks"><span class="small muted">Skriv vilket modellnamn som helst, eller välj en:</span>' + (Adapters.MODEL_CHOICES[add.connection] || []).map(c => '<button class="pick' + ((add.model || Adapters.DEFAULT_MODELS[add.connection]) === c[0] ? " on" : "") + '" data-act="pick-add-model" data-model="' + esc(c[0]) + '" title="' + esc(c[0]) + '">' + esc(c[1]) + '</button>').join("") + '</div>';
   if (!needsKey(st.connection) && (needsKey(add.connection) || extra.some(x => needsKey(x.connection)))) h += '<label class="row small" style="margin-top:8px"><input type="checkbox" data-bind="remember"' + (st.rememberKeys ? " checked" : "") + '> Kom ihåg mina nycklar i den här webbläsaren. Nycklar hamnar aldrig i exporterade filer.</label>';
   return h + '</div>';
+}
+// Downloads Gemma once (2.3 GB, with progress), then the test's first call starts it on the graphics card.
+async function prepareGemma(out) {
+  await Adapters.gemmaPrepare(f => { if (out) out.textContent = "Laddar ner " + Adapters.GEMMA.name + ": " + Math.round(f * 100) + " % av " + (Adapters.GEMMA.size / 1e9).toFixed(1).replace(".", ",") + " GB"; });
+  gemmaState = "available";
+  if (out) out.textContent = "Startar " + Adapters.GEMMA.name + " på grafikkortet (ungefär 20 sekunder)…";
 }
 async function testConnection() {
   const out = $("#connResult");
   if (out) out.textContent = "Testar…";
   setConnState("testing");
+  if (app.settings.connection === "gemma") {
+    try { await prepareGemma(out); }
+    catch (e) { setConnState("failed", e.message); if (out) out.textContent = "✗ " + e.message; else toast("✗ " + e.message, "bad"); return { ok: false, error: e.message }; }
+  }
   if (app.settings.connection === "nano") {
-    // still inside the click, so Chrome may start the download
-    try { await Adapters.nanoPrepare(f => { if (out) out.textContent = "Chrome laddar ner Gemini Nano: " + Math.round(f * 100) + "%"; }); }
+    // still inside the click, so the browser may start the download
+    try { await Adapters.nanoPrepare(f => { if (out) out.textContent = BI().browser + " laddar ner " + BI().model + ": " + Math.round(f * 100) + "%"; }); }
     catch (e) { setConnState("failed", e.message); if (out) out.textContent = "✗ " + e.message; else toast("✗ " + e.message, "bad"); return { ok: false, error: e.message }; }
     if (out) out.textContent = "Testar…";
   }
   const r = await Adapters.probeAdapter(getAdapter());
   setConnState(r.ok ? "ok" : "failed", r.ok ? "" : r.error);
-  if (r.ok) { clearBanner("keyless"); clearBanner("auth"); clearBanner("net"); clearBanner("nano"); clearBanner("no-model"); if (out) out.textContent = "✓ Det fungerar (" + r.model + ")."; else toast("✓ Anslutningen fungerar."); }
+  if (r.ok) { clearBanner("keyless"); clearBanner("auth"); clearBanner("net"); clearBanner("nano"); clearBanner("gemma"); clearBanner("no-model"); if (out) out.textContent = "✓ Det fungerar (" + r.model + ")."; else toast("✓ Anslutningen fungerar."); }
   else { if (out) out.textContent = "✗ " + r.error; else toast("✗ " + r.error, "bad"); handleCallError({ errorKind: r.kind }); }
   return r;
 }
@@ -10458,7 +10613,7 @@ const GUIDES = {
     "<h4>Lyssna och prata</h4><p>Tryck på <b>🔊 Läs upp</b> högst upp och klicka sedan på ord för att höra dem; peka på en knapp för att höra vad den gör. Tryck igen, eller på Esc, för att sluta. Om du vill prata i stället för att skriva, klicka i en ruta och tryck på <b>🎤</b> bredvid den; hos Hjälparen ställer 🎤 din fråga och läser upp svaret för dig. Om din webbläsare inte kan lyssna visar 🎤 hur din dator kan göra det (på Windows: tryck på Windows-tangenten + H).</p>" +
     "<h4>Loggen</h4><p>Varje meddelande finns i <b>Loggen</b>. Öppna ett för att se vad agenten fick och vad den sa. <b>Visa alla tekniska detaljer</b> visar exakt vad en modell fick och vad som kom tillbaka. En <b>…</b> öppnar text som kortats av, och en bild öppnas i full storlek när du klickar på den. Efter en körning går <b>Starta uppspelningen</b> igenom den ett meddelande i taget.</p>" +
     "<h4>Logo</h4><p>Agenter som ritar skriver <b>Logo</b>: <code>FORWARD 50</code>, <code>RIGHT 90</code>, och <code>REPEAT 4 [FORWARD 50 RIGHT 90]</code> för en kvadrat. I Viskleken låter “Börja med en teckning” dig skriva Logo själv, och du kan ändra vilken teckning som helst i loggen och se den ritas. <code>WAIT 15</code> sparar bilden så långt som en bildruta i en film (WAIT räknar i sextiondels sekunder, så 15 är en kvarts sekund): <code>REPEAT 12 [CLEARSCREEN RIGHT 30 * REPCOUNT FORWARD 100 WAIT 15]</code> blir en film med 12 bildrutor, och scenen spelar den med ▶ och ett reglage.</p>" +
-    "<h4>Modeller</h4><p>En vuxen väljer modellerna i ⚙️ Inställningar: Gemini Nano (gratis, inbyggd i Chrome), eller Claude, Gemini eller OpenAI med en nyckel. Om de lägger till fler än en väljer du på scenen vilken agent som använder vilken. Varje mikrovärlds frågekort säger vilken modell som passar den.</p>" +
+    "<h4>Modeller</h4><p>En vuxen väljer modellerna i ⚙️ Inställningar: " + esc(BI().model) + " (gratis, inbyggd i " + BI().browser + "), Gemma 4 E2B (gratis, körs av sidan på den här datorn), eller Claude, Gemini eller OpenAI med en nyckel. Om de lägger till fler än en väljer du på scenen vilken agent som använder vilken. Varje mikrovärlds frågekort säger vilken modell som passar den.</p>" +
     "<h4>Tips</h4><ul><li>Ändra en sak i taget.</li><li>Kör samma start två gånger och jämför: AI-agenter säger inte alltid samma sak.</li><li>Innan du trycker på Kör, säg vad du tror kommer att hända.</li></ul>" +
     "</details>" },
   teacher: { title: "📕 En guide för lärare", html: () => {
@@ -10479,16 +10634,20 @@ const GUIDES = {
     "<p><b>Exempel att börja från</b> (“＋ Nytt samhälle”): <b>Evolution</b>, där tre Mutatorer ändrar en teckning, Kritikern ger poäng åt föräldern och varianterna tillsammans, och Väljaren behåller vinnaren; loggens Släktträd visar vilken bild som kom från vilken. <i>Kraftfull idé:</i> en enkel kritiker och en väljare, ordnade i en slinga, styr en modell dit den inte skulle hamna på egen hand. Det behöver en modell som ser bilder bra, och gör ungefär 4 modellanrop per omgång. <b>Två svar</b>, efter artikeln <i>Contemplative Artificial Intelligence</i> (Laukkonen med flera, 2025): samma fråga går till en Vanlig agent och till en Eftertänksam agent som ombeds stanna upp vid fyra principer först. <i>Kraftfull idé:</i> instruktionerna är den enda skillnaden, så eleverna kan ändra en princip och se vad den gör; och klok är inte samma sak som försiktig. Vilken modell som helst; 2 eller 3 anrop per körning. <b>Tre i rad</b>: en elev spelar X mot Motståndaren, en AI-agent, och programmet Tre i rad-domaren håller ordning på brädet. <i>Kraftfull idé:</i> modellen föreslår och programmet bestämmer; en regel som är skriven som ett program gäller hur säker modellen än låter. Vilken modell som helst (svagare modeller gör fler otillåtna drag, och det är poängen); ungefär 5 anrop per parti, eller 9 med Två AI:er. <b>Byteshandel med studentskagg</b>, från Ken Kahns experiment: tre AI-handlare, som var och en börjar med en ingrediens, turas om att byta, och programmet Kassaboken sköter bokföringen. <i>Kraftfull idé:</i> agenter kan prata sig fram till en affär, men det krävs ett program för att föra böckerna; när en enda chattbot spelade alla tre handlarna gick grammen inte längre ihop. Prova en annan modell för varje handlare. Ungefär 2 anrop per byte, högst 20 omgångar. <b>Konstnären och kritikern</b>, Ken Kahns samhälle: Konstnären ritar, Kritikern, som vet vad som efterfrågades, ger varje bild poäng och föreslår en ändring, och Poängräknaren håller koll på poängen. <i>Kraftfull idé:</i> om feedback hjälper beror på vem som ger den och vad den vet; och en kritiker som bedömer arbete som gjorts efter dess egna råd är kanske ingen rättvis domare. Behöver en modell som ser bilder bra; 2 anrop per omgång. <b>Mini-Ani</b>, Ken Kahns program Ani från 1978 i miniatyr (<a href=\"https://toontalk.github.io/ani/\" target=\"_blank\" rel=\"noopener\">Anis egen film från 1978</a>): Rollistan läser en berättelse; Personlighet, Utseende, Relationer och Smak föreslår hur varje figur rör sig och ser ut; Valpunkterna avgör deras strider öppet och säger varför; Metodväljaren planerar varje scen, och Regissören skriver den som en film i Logo. <i>Kraftfull idé:</i> smak går att bygga: små experter grälar öppet, filmen ändras när man lägger till kunskap, och varje val kan säga varför. Den behöver ingen modell, så en körning gör inga anrop. <i>Mer att prova:</i> låt blyg föreslå ”mycket snabb” (kan Styvmodern fortfarande stå vakt i scen 2, och vem säger varför inte?); låt en ändring ta 0 bildrutor hos Metodväljaren (vilket ser mest ut som magi?); gör filmen subtil, med tydlighet låg hos Smak (hur många saker visar fortfarande vem som är blyg?). <b>Mini-Ani med AI-röster</b> lägger till AI-agenter där det behövs ord: en AI-animatör vars rader med Anis ord Valpunkterna väger som en experts, en Läsare som gör om en berättelse med egna ord till Rollistans meningar, och Berättarrösten som berättar den färdiga filmen; du kan vara med som en expert till. <i>Kraftfull idé:</i> språket kan gå till modeller medan vägningen stannar hos program som man kan läsa. Vilken modell som helst som skriver korta rader; 4 eller 5 anrop per körning.</p>" +
     "<h3>Vilken modell, och hur många anrop</h3><p>Det är oftast valet av modell som gör att lektioner kör fast, så här är vad vi har sett. Anrop betyder modellanrop under en körning med standardantalet omgångar; varje AI-agents knapp räknar dem efter en körning.</p>" +
     "<table class='guide-table'><tr><th>Mikrovärld</th><th>Modell</th><th>Varför</th><th>Anrop per körning</th></tr>" +
-    row("Berättelsekedjan", "vilken som helst, även Gemini Nano", "bara text; lärdomen ligger i vad varje skribent ser", "13") +
-    row("Hemliga talet", "vilken som helst, även Gemini Nano", "Gissaren säger bara ett tal", "upp till 10 (ungefär 7 med Anteckningsboken)") +
-    row("Hittegods", "starkare än Nano för Tecknaren och Hittaren", "de ritar bilder och sätter namn på dem", "2") +
-    row("Viskleken", "starkare än Nano", "Konstnären skriver Logo, Beskrivaren ser bilder; Nano misslyckas innan det finns något att studera", "8") +
+    row("Berättelsekedjan", "vilken som helst, även en liten på datorn", "bara text; lärdomen ligger i vad varje skribent ser", "13") +
+    row("Hemliga talet", "vilken som helst, även en liten på datorn", "Gissaren säger bara ett tal", "upp till 10 (ungefär 7 med Anteckningsboken)") +
+    row("Hittegods", "starkare än de små för Tecknaren och Hittaren", "de ritar bilder och sätter namn på dem", "2") +
+    row("Viskleken", "starkare än de små", "Konstnären skriver Logo, Beskrivaren ser bilder; Gemini Nano misslyckas innan det finns något att studera", "8") +
     row("Stenutmaningen", "en som ser bilder bra", "Ögonen räknar bilder; Formgivaren skriver Logo", "3 per försök, upp till 15") +
     row("Tre ögon", "olika modeller för de tre Ögonen, om du har det", "kopior av samma modell gör samma misstag", "4") +
     row("Lura ögonen", "en stark modell för Skojaren", "den måste skriva klurig Logo", "8") +
     row("Skämtverkstaden", "vilken som helst som skriver bra", "eleven sköter bedömningen", "upp till 9") +
     row("Liten hjälpare, stor hjälpare", "två: en billig och en stark", "det jämför dem", "1 per försök, upp till 6") +
     "</table><p>Inställningar startar varje leverantör som kräver nyckel på en billig modell (" + L("anthropic", D.anthropic) + ", " + L("gemini", D.gemini) + ", " + L("openai", D.openai) + ") och listar starkare modeller. En vuxen ställer in modellerna; med fler än en väljer eleverna vilken agent som använder vilken i raden Modeller på scenen, utan att öppna Inställningar.</p>" +
+    "<h3>Modeller som körs på datorn</h3><p>Tre modeller kostar ingenting och skickar ingenting vidare. De är små, så de gör fler misstag än de stora; tabellens ”en liten på datorn” betyder vilken som helst av dem.</p><table class='guide-table'><tr><th>Modell</th><th>Var</th><th>Bra att veta</th></tr>" +
+    "<tr><td><b>Gemini Nano</b>, inbyggd i Chrome</td><td>Chrome 138 eller senare på en dator</td><td>Googles modell, en del av webbläsaren. Första gången laddas den ner (några GB). Den ser bilder. Chrome pausar den när fliken är dold.</td></tr>" +
+    "<tr><td><b>Aion Instruct</b>, inbyggd i Edge</td><td>Edge 158 eller senare på en dator</td><td>Microsofts modell, en del av webbläsaren, via samma Prompt API som Chromes. Den är avstängd från början: öppna <code>edge://flags</code> i Edge, sök efter ”Prompt API”, ställ den på Enabled och starta om Edge. Den behöver Windows 10 eller 11 eller macOS 13.3 eller senare, ungefär 20 GB ledigt och ett grafikkort med 3 GB minne; <code>edge://on-device-internals</code> ska säga att enhetens prestandaklass är Medium eller högre. Första gången laddas modellen ner. Den läser bara ord: den kan inte se bilder. Provad med Agent Kit den 7 december 2026: den svarar på ungefär en halv sekund, och ger samma svar varje gång den får samma sak. I Hemliga talet utan minne sa dess Gissare därför 7 och 99 om vartannat i alla tio rundorna; med Anteckningsboken hittade den talet på 3 gissningar. I Berättelsekedjan började skribenterna skriva av samma mening ord för ord.</td></tr>" +
+    "<tr><td><b>Gemma 4 E2B</b>, körs av sidan</td><td>Chrome eller Edge med WebGPU</td><td>Googles lilla öppna modell, som sidan själv kör på grafikkortet. Ingen inställning i webbläsaren och ingen nyckel. Första gången laddar Testa anslutningen i Inställningar ner den från Hugging Face (2,3 GB), och webbläsaren sparar den. Varje gång sidan öppnas är dess första svar långsamt (ungefär 20 sekunder att starta), och sedan tar ett svar en sekund eller två. Den ser bilder, och svarar en agent i taget. Provad med Agent Kit den 7 december 2026: i Berättelsekedjan behöll alla skribenter Pip; i Viskleken beskrev Beskrivaren Konstnärens teckningar. Även den ger samma svar varje gång den får samma sak: i Hemliga talet sa dess Gissare 42 varje runda, och 50 varje runda med Anteckningsboken. Ibland fortsätter ett svar i det oändliga; kitet stoppar det efter ungefär en halv minut.</td></tr></table>" +
     "<h3>Lektioner att prova</h3><p>Inget barn har använt verktyget än, så det här är gissningar att pröva, inte resultat.</p><ol>" +
     "<li><b>Vart tog Pip vägen?</b> (Berättelsekedjan) Kör och räkna omgångarna tills Pip försvinner. Kryssa i “Skribent A minns” och kör igen. Jämför sedan Boken med Redaktörens berättelse: vad lämnade Redaktören bort, eller hittade på?</li>" +
     "<li><b>Är Gissaren smartare?</b> (Hemliga talet) För att jämföra rättvist, stäng av det slumpade hemliga talet och välj det själv; prova några olika hemliga tal. Kör utan Anteckningsboken och räkna gissningarna, slå sedan på Anteckningsboken och kör igen med samma modell och samma hemliga tal. Kryssa sedan i “Spela själv som Gissaren” och försök slå den. (För vanligt spel kan det hemliga talet vara slumpat.)</li>" +
@@ -10500,7 +10659,8 @@ const GUIDES = {
     "<h3>Låt två elever dela på ett samhälle</h3><p>En styr; den andra gissar och skriver ner vad som händer; byt efter varje körning. Använd sedan <b>scenariofiler</b> för att utmana varandra: varje par exporterar scenarier som är gjorda för att knäcka det andra parets agent, det andra paret importerar dem, och lagningen börjar.</p>" +
     "<h3>Vad du kan säga när en elev har kört fast</h3><p>Frågor, inte svar:</p><ul><li>“Vad fick den egentligen?” (Öppna dess rad i loggen: “Den fick …”.)</li><li>“Vad skulle ett program behöva räkna för att avgöra det?”</li><li>“Vilken agent bestämde det, och vad tittade den på?”</li><li>“Vad tror du kommer att hända? Varför?”</li><li>“Om du körde den igen, skulle den säga samma sak?”</li></ul>" +
     "<h3>Missuppfattningar att hålla utkik efter</h3><ul><li><b>“AI:n vet.”</b> Loggen visar allt som verktyget skickade till en agent och allt som agenten skickade tillbaka. En modell har också med sig det den lärde sig under träningen, och det kan loggen inte visa.</li><li><b>“AI:n ljuger.”</b> Loggen visar inga tecken på en plan att lura; titta på dess instruktioner och meddelandena den fick, och fråga vad ett svar som låter troligt skulle ha varit.</li><li><b>“Programmet är smart.”</b> Programmet som körs är den JavaScript som översatts från dess pseudokod, och det gör exakt vad som står där, och därför är “hundar” inte “hund”. Med scenarier kontrollerar man att de två stämmer överens.</li><li><b>“Samma start, samma resultat.”</b> AI-agenter varierar från körning till körning; program gör det inte.</li><li><b>“Större är alltid bättre.”</b> Liten hjälpare, stor hjälpare visar när det inte är värt det.</li><li><b>“Redaktörens berättelse är det som hände.”</b> Boken är protokollet.</li></ul>" +
-    "<h3>Säkerhet och integritet</h3><ul><li><b>Det eleverna skriver skickas till modellens leverantör</b> (Anthropic, Google eller OpenAI), tillsammans med agenternas meddelanden och bilder, utom med Gemini Nano, som körs på datorn. Säg till eleverna att inte skriva namn, adresser eller något personligt.</li><li>Varje modellanrop börjar med en fast, synlig säkerhetsinledning för en ung publik.</li><li>Nycklar sparas bara i den här webbläsaren om du väljer att komma ihåg dem; de hamnar aldrig i exporterade filer.</li><li>Importerade filer kontrolleras: texten rensas, och all JavaScript i dem slängs och översätts på nytt här.</li><li>Program körs bakom en kontroll, en stegräknare och (där sidan tillåter det) en Worker. Teckningar är Logo, som läses av en tolk som bara kan flytta sköldpaddan.</li><li>Hjälparen ställer frågor tillbaka, och säger aldrig hur man rättar ett scenario som misslyckas.</li></ul>";
+    "<h3>Agent Kit och Harness Kit</h3><p><b><a href='https://docs.google.com/document/d/17SCGEy1cXMIpGNGCCK459gD-JeP0iP6zI8UpkPk9xI0/edit?usp=sharing' target='_blank' rel='noopener'>Harness Kit</a></b> är ett syskonkit av samma författare. Båda bygger på samma tanke: man kan inte se in i en AI-modell, men man kan se, och bygga, allt runt omkring den. De ser på det från två avstånd. Agent Kit ser på ett <b>lag</b>: ett samhälle av AI-agenter och små program, och reglerna som skickar meddelanden mellan dem. Harness Kit tittar noga på <b>en enda</b> AI: eleverna bygger sidan den läser vid varje steg, verktygen den får använda och slingan som håller den igång. Harness Kit finns bara på engelska.</p><table class='guide-table'><tr><th></th><th>Agent Kit</th><th>Harness Kit</th></tr><tr><td><b>Vad eleverna bygger</b></td><td>Ett samhälle: AI-agenter, programmerade agenter i pseudokod som går att ändra, en Ritare som ritar Logo, och reglerna som skickar meddelanden mellan dem.</td><td>Allt runt en enda AI: dess sida, dess verktyg, dess slinga och dess uppgift.</td></tr><tr><td><b>Den stora idén</b></td><td>En agent får bara det som reglerna skickar till den, utöver det som dess modell lärde sig under träningen. Ett lag kan göra det som ingen medlem kan, och misslyckas på sätt som ingen medlem gör.</td><td>AI:n minns ingenting från ett steg till nästa. Sidan är allt den får.</td></tr><tr><td><b>Var minnet finns</b></td><td>I meddelandena, i varje agents egen inställning för vad den “minns”, och i program som Anteckningsboken eller Boken som sparar saker åt andra.</td><td>På AI:ns sida: en anteckningsbok, dess senaste steg, arbetet hittills och, om det är påslaget, det som Inspektören hittade förra körningen.</td></tr><tr><td><b>Vem bestämmer vad som händer sedan</b></td><td>Reglerna: vem som skickar vad till vem, omgång efter omgång, tills körningen är slut.</td><td>Slingan: skriv sidan, fråga AI:n, gör det den sa, och sluta när slingans regler säger det.</td></tr><tr><td><b>Vem kontrollerar arbetet</b></td><td>Domare och kritiker är agenter i samhället. Eleverna kan ändra eller ta bort dem, och kan alltså undersöka om en kritiker går att lura.</td><td>Inspektören, som är inbyggd i kitet och utom räckhåll för eleverna. Det är samma prov för alla, med tärningar så att inget svar kan läras in utantill.</td></tr><tr><td><b>Programmering</b></td><td>Eleverna läser och ändrar korta program, och teckningarna är Logo-program som de också kan läsa.</td><td>Ingen. Eleverna slår på och av delar och verktyg, och skriver uppgiften med vanliga ord.</td></tr><tr><td><b>Mätning</b></td><td>Loggen, uppspelningen och 🗺️ Karta visar varje meddelande; en testbänk räknar hur ofta agenter som räknar i bilder har rätt.</td><td>En testbänk kör samma upplägg tre gånger med nya tärningar och sparar poängen bredvid tidigare försök.</td></tr><tr><td><b>Världar</b></td><td>Nio mikrovärldar, var och en med en fråga, exempel att börja från, och ＋ Nytt samhälle.</td><td>Två, Picture Book (en bilderbok) och Poem (en dikt), med tre nivåer var och ett mål som Inspektören kontrollerar.</td></tr><tr><td><b>Hjälp på skärmen</b></td><td>Hjälparen svarar på frågor, och 🧱 Bygg med mig hjälper en elev att bygga ett samhälle av sin egen idé.</td><td>En skriven rundtur på skärmen, och en guide som svarar på frågor med samma AI och visar sidan den läste.</td></tr><tr><td><b>Åldrar</b></td><td>Ungefär 10 till 16 år.</td><td>Ungefär 10 till 14 år.</td></tr><tr><td><b>Vilken AI</b></td><td colspan='2'>Båda kör gratis på datorn, med AI:n som är inbyggd i webbläsaren (Gemini Nano i Chrome, Aion Instruct i Edge) eller Gemma 4 E2B på grafikkortet; på claude.ai med Claude; eller med en nyckel för Claude, Gemini eller OpenAI. Båda har en kopia i Gemini Canvas, som använder Gemini utan nyckel.</td></tr></table><p><b>Vad de säger om riktig AI.</b> System där flera AI:er och program lämnar över arbete till varandra är samhällen, och Agent Kit är en liten version av dem som går att se in i. En chattassistent eller en kodagent är en modell i en sele (på engelska <i>harness</i>): en dold sida med instruktioner, ett protokoll över samtalet, verktyg och en slinga. Harness Kit är en liten version av det som går att se in i. I riktiga produkter sitter de två i varandra: varje agent i ett samhälle kör i en egen sele.</p><p><b>Att använda dem tillsammans.</b> Harness Kit är en mjukare start: en AI att titta på, inget att programmera och ett tydligt mål. Agent Kit ställer sedan samma frågor om ett lag. Några aktiviteter passar bra ihop:</p><ul><li><b>Hjälten som glöms bort.</b> Berättelsekedjan, “Vem minns draken?”, där Pip försvinner när berättelsen går från skribent till skribent, och nivån One hero i Harness Kit, där räven byter färg eftersom tärningarna som beskrev den inte längre finns på AI:ns sida. Samma problem, en kedja av AI:er mot en enda.</li><li><b>En anteckningsbok.</b> Hemliga talet, “Kan en anteckningsbok göra den smartare?”, och anteckningsboken och verktyget Note i Harness Kit. Här sparar ett program ledtrådarna åt Gissaren; där för AI:n sina egna anteckningar, men bara om selen ger den verktyget och lägger anteckningarna på dess sida.</li><li><b>Att kontrollera.</b> Stenutmaningen har en Kritiker som går att lura; Inspektören i Harness Kit sitter utanför selen och går inte att argumentera med. Vilken sorts kontroll skulle eleverna lita på, och varför?</li><li><b>Att se och höra.</b> I Tre ögon räknar tre betraktare samma bild. I Poem i Harness Kit kan AI:n inte höra sina egna rader förrän ett lyssnarverktyg låter den. Båda frågar vad en AI kan uppfatta själv, och vad den måste få.</li></ul><p>En bra fråga i slutet av vilket kit som helst av dem: vilka av sakerna ni byggde skulle ni fortfarande behöva om AI:n var mycket starkare?</p>" +
+    "<h3>Säkerhet och integritet</h3><ul><li><b>Det eleverna skriver skickas till modellens leverantör</b> (Anthropic, Google eller OpenAI), tillsammans med agenternas meddelanden och bilder, utom med modellerna som körs på datorn (Gemini Nano, Aion Instruct och Gemma 4 E2B). I kopian i Gemini Canvas går allt till Google, via Google-kontot för den som öppnade den. Säg till eleverna att inte skriva namn, adresser eller något personligt.</li><li>Varje modellanrop börjar med en fast, synlig säkerhetsinledning för en ung publik.</li><li>Nycklar sparas bara i den här webbläsaren om du väljer att komma ihåg dem; de hamnar aldrig i exporterade filer.</li><li>Importerade filer kontrolleras: texten rensas, och all JavaScript i dem slängs och översätts på nytt här.</li><li>Program körs bakom en kontroll, en stegräknare och (där sidan tillåter det) en Worker. Teckningar är Logo, som läses av en tolk som bara kan flytta sköldpaddan.</li><li>Hjälparen ställer frågor tillbaka, och säger aldrig hur man rättar ett scenario som misslyckas.</li></ul>";
   } }
 };
 function openGuide(which) {
@@ -10725,7 +10885,7 @@ const ACTIONS = {
     const a = app.ui.addModel;
     if (!a || !a.connection) return;
     const typed = $("#addModelIn");
-    const model = a.connection === "nano" ? "" : util.cleanName((typed && typed.value) || a.model || Adapters.DEFAULT_MODELS[a.connection] || "", 80);
+    const model = Adapters.ONE_MODEL.indexOf(a.connection) >= 0 ? "" : util.cleanName((typed && typed.value) || a.model || Adapters.DEFAULT_MODELS[a.connection] || "", 80);
     app.settings.extra = sanitizeExtra((app.settings.extra || []).concat([{ connection: a.connection, model }]));
     app.ui.addModel = null;
     save(); renderSettings(); renderAll();
@@ -10737,8 +10897,8 @@ const ACTIONS = {
     if (!x) return;
     const out = $("#extraResult" + i);
     if (out) out.textContent = "Testar…";
-    if (x.connection === "nano") {   // still inside the click, so Chrome may start the download
-      try { await Adapters.nanoPrepare(f => { if (out) out.textContent = "Laddar ner: " + Math.round(f * 100) + "%"; }); }
+    if (x.connection === "nano" || x.connection === "gemma") {   // still inside the click, so the browser may start the download
+      try { if (x.connection === "gemma") await prepareGemma(out); else await Adapters.nanoPrepare(f => { if (out) out.textContent = "Laddar ner: " + Math.round(f * 100) + "%"; }); }
       catch (e) { if (out) out.textContent = "✗ " + e.message; return; }
     }
     const r = await Adapters.probeAdapter(adapterForRef(refOf(x.connection, x.model)));
@@ -11490,7 +11650,7 @@ function wire() {
     const rec = app.runs[app.activeId];
     const live = !!rec && ["running", "stepping"].indexOf(rec.api.run.status) >= 0;
     if (document.hidden) { app.ui.hiddenDuringNano = live && modelRefs().some(r => r.connection === "nano"); return; }
-    if (app.ui.hiddenDuringNano && live) toast("Gemini Nano pausar medan den här fliken är dold. Nu fortsätter den.");
+    if (app.ui.hiddenDuringNano && live) toast(BI().model + " pausar medan den här fliken är dold. Nu fortsätter den.");
     app.ui.hiddenDuringNano = false;
   });
   document.addEventListener("change", e => { if (e.target.dataset && e.target.dataset.bind) handleBind(e.target, "change").catch(err => toast(err.message, "bad")); });
@@ -11528,6 +11688,7 @@ async function boot() {
   }
   if (ENV.codeArtifact) { app.settings.connection = "none"; setBanner("code-artifact", "info", "En publicerad artefakt kan inte nå någon modell, så agenterna kan inte tänka här. Öppna kitet i en chatt på claude.ai för att använda Claude utan nyckel, eller från GitHub Pages för att använda din egen nyckel eller Gemini Nano."); }
   else if (app.settings.connection === "none") chooseFirstModel();
+  if (modelRefs().some(r => r.connection === "gemma")) refreshGemmaState(renderAll);   // the Models row says whether it's downloaded
   renderAll();
   await Runtime.probe();
   await rerunAll();

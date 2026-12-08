@@ -2,9 +2,9 @@
 
 *Keep this short. Update it at the end of every session.*
 
-## State (2026-10-10)
+## State (2026-12-07)
 
-Agent Kit **1.22.1**. v1 was built on 2026-09-30 from `SPEC.md`; 1.0.1 to 1.22.1 follow reviews
+Agent Kit **1.23.0**. v1 was built on 2026-09-30 from `SPEC.md`; 1.0.1 to 1.23.0 follow reviews
 and the first real-model runs (see `SPEC.md` §14). `SPEC.md` holds the spec with its change
 log. (`C:\Users\toont\dev\agent-kit` no longer exists; the untracked `agent-kit-SPEC.md` in this
 folder is a copy without the §14 log.)
@@ -12,6 +12,20 @@ folder is a copy without the §14 log.)
 - **No pretend mode** for learners (1.0.3): a real model is needed. Gemini Nano, built into desktop
   Chrome, is a free choice. The scripted stand-ins (`connection: "pretend"`) remain only for tests.
   Planned, not built: replays of recorded real runs.
+- **Models on the computer** (1.23.0, from Harness Kit): the `nano` connection is the browser's own model, named by
+  `builtIn()`: Gemini Nano in Chrome, **Aion Instruct** in Edge (same Prompt API; off until edge://flags “Prompt API”
+  is Enabled). Edge 158 can't open a session that takes pictures, so `nanoPrepare` falls back to words only
+  (`nanoSight`) and a picture gives a `cantsee` error. **Gemma 4 E2B** (`gemma`) runs in the page with LiteRT-LM on
+  WebGPU: downloaded once (2.3 GB) from Settings' Test the connection into Cache Storage (Harness Kit's store counts
+  too), never by a run; answers capped at 1,536 tokens; one call at a time. Not in the chat artifacts. Tests:
+  `tests/localmodels.test.mjs`. Real checks: a scratch script in headless Chrome/Edge with temporary profiles; serve
+  Gemma's file from `%LOCALAPPDATA%\hk-models` on 127.0.0.1:8479 and set `AK.Adapters.GEMMA.url` (never Documents).
+- **Gemini Canvas copy** (1.23.0): `node tools/build-canvas.mjs` writes `canvas/agent-kit-canvas.html` (Gemini with
+  no key, the browser's model, Gemini with a key; no Gemma, no Claude, no OpenAI; a 🧪 Frame check in Settings). To
+  use it: open a Gemini Canvas, Code view, select all, paste the file, Preview. Each of its 33 changes must match
+  index.html exactly once (pieces in `tools/canvas-parts.js`); `node tools/test-canvas.mjs` checks it in headless
+  Chrome inside a frame (14 checks; `tools/cdp.mjs` is Harness Kit's). Rebuild it after a change to index.html.
+  Not yet tried in a real Canvas; no Swedish Canvas copy.
 - **Films** (1.13.0, the first step of the mini-Ani, a miniature of Ken's 1978 Ani built to test how expressive the
   kit is): Logo's `WAIT 15` keeps the picture so far as a frame (60ths of a second); the turtle returns `film`
   (240 frames, 100,000 ops at most; a closing frame if drawing follows the last WAIT); the Renderer adds `frames` to
@@ -78,7 +92,8 @@ folder is a copy without the §14 log.)
 - **Translated copies** (1.10.1): `sv/index.html` is a Swedish snapshot made by coding agents from `sv/GLOSSARY.md`
   (see TRANSLATING.md). It does not follow later changes: remake it, or patch both files with one script and two
   phrase tables (as 1.11.0 did). Check copies with `AK_HTML=sv/index.html node tests/run.mjs "any language"`.
-  **In step with 1.22.1 (2026-11-08).** It was ported from 1.17.0 by aligning the English 1.17.0 and 1.22.1 lines:
+  **In step with 1.23.0 (2026-12-07)**, ported from the English 1.22.1→1.23.0 diff with a phrase table per changed
+  stretch (Swedish quotes ”…”). Before that, **in step with 1.22.1 (2026-11-08).** It was ported from 1.17.0 by aligning the English 1.17.0 and 1.22.1 lines:
   unchanged lines keep their Swedish, and the 1,400 new or changed lines were translated in four chunks (library,
   Helper and Teach, seeds and engine, the interface) with the glossary's new section “Added for 1.18.0–1.22.1”. Do
   the same next time: `git diff` from the last ported commit, and keep the Swedish copy line-aligned with the English.
@@ -146,7 +161,9 @@ folder is a copy without the §14 log.)
   drawings and v1 instructions converted to Logo where that can be done safely.
 
 **Tests:** `npm test` (or `node tests/run.mjs [filter]`). Latest:
-**691 PASS, 0 FAIL · fingerprint `538c32a2c514`** · model modules covered 20/20.
+**707 PASS, 0 FAIL · fingerprint `29655fb9b6d0`** (1.23.0) · model modules covered 20/20.
+Swedish copy (1.23.0): “any language” 5/5; 423 PASS, 275 FAIL, and no test that passed on the 1.22.1 copy fails (the
+4 new failures compare English words). `node tools/test-canvas.mjs`: 14/14.
 Swedish copy (1.22.1): `AK_HTML=sv/index.html node tests/run.mjs "any language"` 5/5; every library program passes its
 scenarios; the whole suite on the copy has no test that passed on the 1.17.0 copy and fails now, and 34 of the 66 newer
 tests pass (the rest compare English words); `node tests/leftovers.mjs sv/index.html` 43 sentences (of 1,337), all from

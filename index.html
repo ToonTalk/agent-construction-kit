@@ -146,6 +146,7 @@ textarea.code,.code-input{font-family:var(--mono);font-size:12.5px;line-height:1
 .send-group{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;flex-wrap:wrap}.send-warn{color:var(--bad);font-size:12px;font-weight:700;white-space:normal}
 .rule-read .rule-on{flex:none;margin-top:6px}
 .variants-inside{display:grid;gap:3px;margin:6px 0 8px;padding:6px 9px;border-radius:10px;background:var(--accent-bg)}.send-parts{display:inline-flex;gap:3px}.sendp{display:inline-flex;align-items:center;gap:3px;border:1.5px solid var(--line);border-radius:999px;padding:1px 8px 1px 5px;font-size:12px;cursor:pointer;background:#fff;color:var(--ink-soft)}.sendp.on{border-color:var(--accent);background:var(--accent-bg);color:var(--ink)}.sendp input{margin:0}
+.gemma-note{margin:2px 0 0}.gemma-note summary{cursor:pointer;color:var(--ink-soft)}.gemma-note p{margin:4px 0 0 18px}
 .models-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;margin:8px 0 2px}.mpick{display:inline-flex;align-items:center;gap:5px;font-size:12.5px;font-weight:700;color:var(--ink-soft)}.mpick select{font-size:12.5px;max-width:200px}
 .conn-in{display:flex;flex-wrap:wrap;align-items:center;gap:6px}.achip.off{opacity:.55}.achip.you{border-color:#F2C9A8}
 .rule-read{display:flex;align-items:flex-start;gap:8px;border:1.5px solid var(--line);border-radius:12px;padding:7px 10px;background:#fff;font-size:13.5px;line-height:1.85}.rule-read .sentence{flex:1}.rule-read .achip{vertical-align:middle;margin:0 1px;padding:0 8px 0 5px;font-size:12.5px;line-height:1.6}.rule-read .achip .e{font-size:13px}.rule-read.off .sentence{opacity:.55}.rule-read .btn{flex:none;margin-top:3px}
@@ -448,7 +449,7 @@ textarea.logo-ta{background:#FCFBF5;border-color:#EDE6CC;font-size:12.5px;line-h
 (function (G) {
 "use strict";
 const AK = (G.AK = {});
-AK.VERSION = "1.22.1";
+AK.VERSION = "1.23.0";
 
 /* ===== SECTION: UTIL ===== */
 function fnv(str, seed) {
@@ -2726,8 +2727,23 @@ function makePretendAdapter() {
     }
   };
 }
-// Gemini Nano, built into desktop Chrome (138 and later): free, and nothing leaves the computer.
+// The AI built into the browser: free, and nothing leaves the computer. The same browser API, LanguageModel, has a
+// different model behind it in each browser: in Chrome (138 and later) it is Google's Gemini Nano, in Edge (158 and later)
+// Microsoft's Aion Instruct (Microsoft's Prompt API page, 23 November 2026). The API doesn't say which, so the kit goes by
+// the browser. The connection keeps its old name, "nano", so saved settings and societies still work.
 // The first use downloads the model, which needs a click (user activation); see nanoStatus and nanoPrepare.
+function builtIn() {
+  const nav = G.navigator || {}, ua = nav.userAgent || "";
+  const brands = ((nav.userAgentData && nav.userAgentData.brands) || []).map(b => b.brand).join(" ");
+  if (/Microsoft Edge/.test(brands) || /\bEdg\//.test(ua)) return { model: "Aion Instruct", id: "aion-instruct", browser: "Edge", maker: "Microsoft",
+    setup: "To turn it on: use Edge 158 or later, open edge://flags, search for “Prompt API”, set it to Enabled, and restart Edge. The computer needs Windows 10 or 11 or macOS 13.3 or later, about 20 GB of free space, and a graphics card with at least 3 GB of memory (edge://on-device-internals should say its device performance class is Medium or more). The first use downloads the model." };
+  return { model: "Gemini Nano", id: "gemini-nano", browser: "Chrome", maker: "Google",
+    setup: "It needs desktop Chrome 138 or later on a fairly powerful computer. The first use downloads the model, a few gigabytes." };
+}
+const noBuiltIn = () => adapterError(builtIn().browser === "Edge" ? "Aion Instruct, the AI built into Edge, isn't turned on in this browser. " + builtIn().setup : "This browser has no built-in AI model. Desktop Chrome (138 or later) has Gemini Nano, and desktop Edge (158 or later) has Aion Instruct.", "config", null);
+// Edge says it can take pictures, but in Edge 158 a session that expects pictures can't start (tried 7 December 2026):
+// Aion Instruct reads words only. So the kit tries, and remembers when it can't.
+let nanoSight = null;
 const nanoApi = () => (typeof G.LanguageModel === "function" || (G.LanguageModel && typeof G.LanguageModel.create === "function") ? G.LanguageModel : null);
 async function nanoStatus(withImages) {
   const LM = nanoApi();
@@ -2740,34 +2756,134 @@ function nanoOptions(withImages) {
 // Called from a click: starts (or finishes) the download, reporting progress from 0 to 1.
 async function nanoPrepare(onProgress) {
   const LM = nanoApi();
-  if (!LM) throw adapterError("This browser has no built-in Gemini Nano. It needs desktop Chrome 138 or later.", "config", null);
-  const s = await LM.create(Object.assign(nanoOptions(true), { monitor(m) { m.addEventListener("downloadprogress", e => { if (onProgress) onProgress(e.loaded); }); } }));
+  if (!LM) throw noBuiltIn();
+  const make = withImages => LM.create(Object.assign(nanoOptions(withImages), { monitor(m) { m.addEventListener("downloadprogress", e => { if (onProgress) onProgress(e.loaded); }); } }));
+  let s;
+  try { s = await make(true); nanoSight = true; }
+  catch (e) { s = await make(false); nanoSight = false; }   // words only (Aion Instruct in Edge)
   s.destroy();
 }
 function pngBlob(dataUrl) { return new Blob([b64ToBytes(String(dataUrl).split(",")[1] || "")], { type: "image/png" }); }
 async function callNano(req) {
   const LM = nanoApi();
-  if (!LM) throw adapterError("This browser has no built-in Gemini Nano. It needs desktop Chrome 138 or later.", "config", null);
+  if (!LM) throw noBuiltIn();
+  const B = builtIn();
   const system = req.system + outputInstruction(req.outputFields);
   const images = req.images || [];
   const earlier = req.messages.slice(0, -1).map(m => ({ role: m.role, content: m.content }));
   const last = req.messages[req.messages.length - 1];
   const content = [{ type: "text", value: last.content }].concat(images.map(img => ({ type: "image", value: pngBlob(img) })));
-  const trace = { endpoint: "(none: Gemini Nano runs inside Chrome, on this computer)", headers: {}, system,
+  const trace = { endpoint: "(none: " + B.model + " runs inside " + B.browser + ", on this computer)", headers: {}, system,
     request: { initialPrompts: [{ role: "system", content: system }].concat(earlier), prompt: [{ role: "user", content: content.map(c => c.type === "image" ? { type: "image", value: "[PNG picture, shown as a thumbnail]" } : c) }] } };
+  const blind = () => adapterError(B.model + " can't look at pictures in " + B.browser + ", so this agent can't see the picture it was sent. Give it a model that sees pictures, in the Models row on the stage.", "cantsee", trace);
+  if (images.length && nanoSight === false) throw blind();
   const t0 = now();
   let session = null;
   try {
-    session = await withTimeout(LM.create(Object.assign(nanoOptions(images.length > 0), { initialPrompts: [{ role: "system", content: system }].concat(earlier), signal: req.signal })), 60000, "Gemini Nano didn't start. In Settings, press “Test the connection” to get it ready.");
-    const raw = String(await withTimeout(session.prompt([{ role: "user", content }], { signal: req.signal }), 120000, "Gemini Nano took too long to answer.") || "").trim();
+    try { session = await withTimeout(LM.create(Object.assign(nanoOptions(images.length > 0), { initialPrompts: [{ role: "system", content: system }].concat(earlier), signal: req.signal })), 60000, B.model + " didn't start. In Settings, press “Test the connection” to get it ready."); }
+    catch (e) { if (images.length && e.kind !== "timeout" && !(req.signal && req.signal.aborted)) { nanoSight = false; throw blind(); } throw e; }
+    const raw = String(await withTimeout(session.prompt([{ role: "user", content }], { signal: req.signal }), 120000, B.model + " took too long to answer.") || "").trim();
     trace.ms = now() - t0;
-    if (!raw) throw adapterError("Gemini Nano sent back an empty answer.", "empty", trace);
-    return Object.assign(trace, { raw, model: "gemini-nano (built into Chrome)", stopReason: "", warning: "" });
+    if (!raw) throw adapterError(B.model + " sent back an empty answer.", "empty", trace);
+    return Object.assign(trace, { raw, model: B.id + " (built into " + B.browser + ")", stopReason: "", warning: "" });
   } catch (e) {
     if (e.trace) throw e;
     const stopped = req.signal && req.signal.aborted;
-    throw adapterError(stopped ? "Stopped." : e.kind === "timeout" ? e.message : "Gemini Nano couldn't answer: " + (e.message || e) + ". In Settings, press “Test the connection”; the first time, Chrome downloads the model.", stopped ? "stopped" : "nano", trace);
+    throw adapterError(stopped ? "Stopped." : e.kind === "timeout" ? e.message : B.model + " couldn't answer: " + (e.message || e) + ". In Settings, press “Test the connection”; the first time, " + B.browser + " downloads the model.", stopped ? "stopped" : "nano", trace);
   } finally { if (session) { try { session.destroy(); } catch (e) { /* already gone */ } } }
+}
+
+// Gemma 4 E2B: Google's small open model (Apache 2.0 license), run by this page itself on the graphics card, with Google's
+// LiteRT-LM library and WebGPU (as in Harness Kit). Free, and nothing leaves the computer, like the built-in AI, but it
+// works in any browser with WebGPU and needs no switch in it. The page downloads the model once (2.3 GB), from a click in
+// Settings, and keeps it in the browser's Cache Storage; later visits load it from the disk in about 20 seconds. It looks
+// in Harness Kit's store too, so the two kits on one site share one download. The file is the one the model card names
+// for the web (the "-gpu" one, on the GPU_ARTISAN backend), with eyes: it can see pictures.
+const GEMMA = { name: "Gemma 4 E2B", lib: "https://cdn.jsdelivr.net/npm/@litert-lm/core@0.20.1/+esm",
+  url: "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it-gpu.litertlm",
+  size: 2340870772, caches: ["agent-kit-gemma", "harness-kit-gemma"], maxTokens: 8192, maxImages: 4, maxOutput: 1536 };
+// maxOutput: Gemma answers the same way every time (it doesn't sample), and now and then an answer runs on and on. Uncapped,
+// a Logo drawing once ran for three minutes before it filled the 8,192-token window (7 December 2026); 1,536 tokens is
+// about half a minute, and far more than a drawing or a story needs.
+let gemmaEngine = null, gemmaBlob = null, gemmaQueue = Promise.resolve();
+const hasGPU = () => !!(G.navigator && G.navigator.gpu);
+async function gemmaStored() {
+  if (!G.caches || typeof G.caches.open !== "function") return null;
+  for (const name of GEMMA.caches) { try { const r = await (await G.caches.open(name)).match(GEMMA.url); if (r) return r; } catch (e) { /* no store here */ } }
+  return null;
+}
+async function gemmaStatus() {
+  if (!hasGPU()) return "none";
+  if (gemmaEngine || gemmaBlob) return "available";
+  return (await gemmaStored()) ? "available" : "downloadable";
+}
+// Downloads the model once, reporting how much has come (0 to 1). With no Cache Storage it is kept for this visit only.
+async function gemmaPrepare(onProgress) {
+  if (!hasGPU()) throw adapterError("This browser can't run " + GEMMA.name + " here: it needs WebGPU, which desktop Chrome and Edge have.", "config", null);
+  if (gemmaEngine || gemmaBlob || await gemmaStored()) return;
+  let cache = null;
+  try { cache = G.caches && typeof G.caches.open === "function" ? await G.caches.open(GEMMA.caches[0]) : null; } catch (e) { cache = null; }
+  let res;
+  try { res = await fetch(GEMMA.url); } catch (e) { throw adapterError(GEMMA.name + " could not be downloaded: " + (e.message || e), "network", null); }
+  if (!res.ok || !res.body) throw adapterError(GEMMA.name + " could not be downloaded (the server said " + res.status + ").", "network", null);
+  let got = 0;
+  const counted = res.body.pipeThrough(new TransformStream({ transform(chunk, ctl) { got += chunk.length; if (onProgress) onProgress(Math.min(1, got / GEMMA.size)); ctl.enqueue(chunk); } }));
+  try {
+    if (cache) {
+      if (G.navigator.storage && G.navigator.storage.persist) G.navigator.storage.persist().catch(() => {});
+      await cache.put(GEMMA.url, new Response(counted, { headers: { "content-type": "application/octet-stream", "content-length": String(GEMMA.size) } }));
+    } else gemmaBlob = await new Response(counted).blob();
+  } catch (e) { throw adapterError(GEMMA.name + " could not be kept in this browser: " + (e.message || e) + ". It needs about 2.5 GB of free space.", "network", null); }
+}
+function loadGemma() {
+  if (!gemmaEngine) gemmaEngine = (async () => {
+    let model = gemmaBlob;
+    if (!model) { const r = await gemmaStored(); if (!r) throw adapterError(GEMMA.name + " isn't on this computer yet. A grown-up can download it once in ⚙️ Settings, with “Test the connection” (2.3 GB).", "gemma", null); model = await r.blob(); }
+    const L = GEMMA.library || await import(GEMMA.lib);   // GEMMA.library: the tests' stand-in for LiteRT-LM
+    return L.Engine.create({ model, backend: L.Backend.GPU_ARTISAN, mainExecutorSettings: { maxNumTokens: GEMMA.maxTokens, maxNumImages: GEMMA.maxImages }, visionBackend: L.Backend.GPU });
+  })().catch(e => { gemmaEngine = null; throw e.kind ? e : adapterError(GEMMA.name + " could not start: " + (e.message || e), "gemma", null); });
+  return gemmaEngine;
+}
+// Each call is a new conversation: the system prompt and earlier turns go first (its preface), then the message, with any
+// pictures. The graphics card answers one at a time, so calls wait their turn.
+function callGemma(req) {
+  const turn = gemmaQueue.then(() => gemmaOnce(req));
+  gemmaQueue = turn.catch(() => {});
+  return turn;
+}
+async function gemmaOnce(req) {
+  const system = req.system + outputInstruction(req.outputFields);
+  const images = (req.images || []).slice(-GEMMA.maxImages);
+  const earlier = req.messages.slice(0, -1).map(m => ({ role: m.role === "assistant" ? "assistant" : "user", content: m.content }));
+  const last = req.messages[req.messages.length - 1];
+  const preface = { messages: [{ role: "system", content: system }].concat(earlier) };
+  const trace = { endpoint: "(none: " + GEMMA.name + " runs in this page, on this computer's graphics card)", headers: {}, system,
+    request: { preface, message: { role: "user", content: images.map(() => ({ type: "image", data: "[PNG picture, shown as a thumbnail]" })).concat([{ type: "text", text: last.content }]) } } };
+  const t0 = now();
+  let conv = null;
+  const stop = () => { if (conv) { try { conv.cancel(); } catch (e) { /* done */ } } };
+  try {
+    if (req.signal && req.signal.aborted) throw adapterError("Stopped.", "stopped", trace);
+    const engine = await withTimeout(loadGemma(), 180000, GEMMA.name + " took too long to start on the graphics card.");
+    const cap = Math.min(req.maxTokens || GEMMA.maxOutput, GEMMA.maxOutput);
+    conv = await engine.createConversation({ preface, sessionConfig: { maxOutputTokens: cap } });
+    if (req.signal) req.signal.addEventListener("abort", stop);
+    const msg = images.length ? { role: "user", content: images.map(img => ({ type: "image", data: pngBlob(img) })).concat([{ type: "text", text: last.content }]) } : { role: "user", content: last.content };
+    const r = await withTimeout(conv.sendMessage(msg), 180000, GEMMA.name + " took too long to answer.");
+    const raw = ((r && r.content) || []).map(p => p.text || "").join("").trim();
+    trace.ms = now() - t0;
+    if (!raw) throw adapterError(GEMMA.name + " sent back an empty answer.", "empty", trace);
+    const cut = raw.length >= cap * 3.2;   // about 4 characters a token: an answer this long most likely hit the cap
+    return Object.assign(trace, { raw, model: "gemma-4-e2b (in this page)", stopReason: cut ? "max_tokens" : "", warning: [cut ? "The answer was probably cut off because it got too long." : "", (req.images || []).length > images.length ? GEMMA.name + " was shown only the last " + images.length + " pictures." : ""].filter(Boolean).join(" ") });
+  } catch (e) {
+    if (e.trace) throw e;
+    const stopped = req.signal && req.signal.aborted;
+    if (e.kind && !stopped) { e.trace = trace; throw e; }
+    throw adapterError(stopped ? "Stopped." : e.kind === "timeout" ? e.message : GEMMA.name + " couldn't answer: " + (e.message || e) + ". In Settings, press “Test the connection”.", stopped ? "stopped" : "gemma", trace);
+  } finally {
+    if (req.signal) req.signal.removeEventListener("abort", stop);
+    if (conv) { try { await conv.delete(); } catch (e) { /* already gone */ } }
+  }
 }
 function makeAdapter(settings) {
   const s = settings || {};
@@ -2807,7 +2923,8 @@ function makeAdapter(settings) {
   };
   if (conn === "gemini") return { id: "gemini", label: "Gemini (your Google key)", call: async req => finishCall(await callGemini(req, { key: keys.gemini, model: models.gemini || DEFAULT_MODELS.gemini }), req) };
   if (conn === "openai") return { id: "openai", label: "OpenAI (your key)", call: async req => finishCall(await callOpenAI(req, { key: keys.openai, model: models.openai || DEFAULT_MODELS.openai }), req) };
-  if (conn === "nano") return { id: "nano", label: "Gemini Nano (built into Chrome)", call: async req => finishCall(await callNano(req), req) };
+  if (conn === "nano") return { id: "nano", label: builtIn().model + " (built into " + builtIn().browser + ")", call: async req => finishCall(await callNano(req), req) };
+  if (conn === "gemma") return { id: "gemma", label: GEMMA.name + " (in this page, on the graphics card)", call: async req => finishCall(await callGemma(req), req) };
   if (conn === "pretend") return makePretendAdapter();   // scripted stand-ins: used by the tests, not offered to learners
   return { id: "none", label: "no model yet", async call() { throw adapterError("No model is connected yet. Choose one in ⚙️ Settings.", "config", null); } };
 }
@@ -2822,9 +2939,12 @@ async function probeAdapter(adapter, signal) {
 }
 // Saved settings that still name 1.0's (expensive or retired) defaults get the new cheap ones; a model you typed yourself stays.
 // A short name for a connection and model, like "Gemini 3.8 Flash" or "Claude Sonnet 5.5 (keyless)".
-const CONN_NAMES = { keyless: "Claude", anthropic: "Claude", gemini: "Gemini", openai: "OpenAI", nano: "Gemini Nano", pretend: "Scripted stand-ins", none: "no model" };
+const CONN_NAMES = { keyless: "Claude", anthropic: "Claude", gemini: "Gemini", openai: "OpenAI", gemma: GEMMA.name, pretend: "Scripted stand-ins", none: "no model" };
+// Connections whose model has no name to choose: one model each, on this computer.
+const ONE_MODEL = ["nano", "gemma", "pretend", "none"];
 function modelLabel(conn, model) {
-  if (conn === "nano" || conn === "pretend" || conn === "none") return CONN_NAMES[conn];
+  if (conn === "nano") return builtIn().model;
+  if (ONE_MODEL.indexOf(conn) >= 0) return CONN_NAMES[conn];
   const m = model || DEFAULT_MODELS[conn] || "";
   const pick = (MODEL_CHOICES[conn] || []).find(c => c[0] === m);
   const name = pick ? pick[1].split(" · ")[0].replace(/ \(proven[^)]*\)/, "") : (CONN_NAMES[conn] || conn) + " " + m;
@@ -2835,7 +2955,7 @@ function updateSavedModels(models) {
   for (const p of Object.keys(OLD_DEFAULT_MODELS)) if (OLD_DEFAULT_MODELS[p].indexOf(out[p]) >= 0) out[p] = DEFAULT_MODELS[p];
   return out;
 }
-AK.Adapters = { makeAdapter, makePretendAdapter, probeAdapter, nanoStatus, nanoPrepare, parseReply, outputInstruction, anthropicMessages, redactImages, updateSavedModels, modelLabel, MODEL_CHOICES, DEFAULT_MODELS, KEYLESS_MODEL, ANTHROPIC_FALLBACK_MODEL, FIELD_TYPES };
+AK.Adapters = { makeAdapter, makePretendAdapter, probeAdapter, nanoStatus, nanoPrepare, builtIn, GEMMA, gemmaStatus, gemmaPrepare, ONE_MODEL, parseReply, outputInstruction, anthropicMessages, redactImages, updateSavedModels, modelLabel, MODEL_CHOICES, DEFAULT_MODELS, KEYLESS_MODEL, ANTHROPIC_FALLBACK_MODEL, FIELD_TYPES };
 
 /* ===== SECTION: LIBRARY (shipped programmed agents — Appendix A, with hand-authored line maps) ===== */
 const LIB = {};
@@ -5789,12 +5909,12 @@ const SEED_VERSIONS = { telephone: 4, pebbles: 7, secret: 6, lost: 6, story: 4, 
 const WHATS_NEW = { telephone: "Drawings are in Logo now, and runs are shorter.", pebbles: "Every Judge has more scenarios, which follow its settings; the Critic talks only about the pebbles; and Eyes ignores stray lines, as the Judge does.", secret: "The Keeper's own secret is 83 now, and you can type a secret on the stage.", lost: "The Finder can say “nothing”, and there's a question about a toy robot.", story: "A new question about the Book, and the trace now shows each sentence the Book adds, and which sentence each check is about." };
 // What a microworld needs before it can run. Small Helper, Big Helper compares two models, so it needs two.
 const WORLD_NEEDS = { helpers: { models: 2, why: "It compares a small model with a big one, so it needs two models, and only one is set up." } };
-// Which model suits each microworld, from testing with Gemini Nano (October 2026). strong: agents a small model lets down.
+// Which model suits each microworld, from testing with Gemini Nano (October 2026). strong: agents a small model lets down. {builtin} is the browser's own model (Gemini Nano in Chrome, Aion Instruct in Edge).
 const MODEL_ADVICE = {
-  telephone: { text: "Which model? One that writes Logo and sees pictures well. Gemini Nano usually fails here before there is anything to study.", strong: ["artist", "describer"] },
-  secret: { text: "Which model? Gemini Nano is enough: the Guesser only has to say a number. That makes this a good place to see what a notebook adds.", strong: [] },
-  lost: { text: "Which model? Something stronger than Gemini Nano for the Drawer and the Finder: Nano often can't draw or name a thing well enough to sort it.", strong: ["drawer", "finder"] },
-  story: { text: "Which model? Any will do, even Gemini Nano: the lesson is in what each writer can see, not in how clever it is.", strong: [] },
+  telephone: { text: "Which model? One that writes Logo and sees pictures well. A small model, such as {builtin}, usually fails here before there is anything to study.", strong: ["artist", "describer"] },
+  secret: { text: "Which model? A small one, such as {builtin}, is enough: the Guesser only has to say a number. That makes this a good place to see what a notebook adds.", strong: [] },
+  lost: { text: "Which model? Something stronger than {builtin} for the Drawer and the Finder: a small model often can't draw or name a thing well enough to sort it.", strong: ["drawer", "finder"] },
+  story: { text: "Which model? Any will do, even {builtin}: the lesson is in what each writer can see, not in how clever it is.", strong: [] },
   eyes3: { text: "Which model? If more than one is set up, give the three Eyes different models in the Models row: three copies of one model often make the same mistake.", strong: ["designer"] },
   fool: { text: "Which model? A strong one for the Trickster, which has to write tricky Logo. Then try a different model for Eyes.", strong: ["trickster", "eyes"] },
   helpers: { text: "Which model? Give the Small Designer your cheapest model and the Big Designer your strongest, in the Models row on the stage. The call counts on the agent buttons show who did the work.", strong: ["big"] },
@@ -7705,7 +7825,7 @@ const HELPER_SYSTEM = PREAMBLE +
   "Facts about the kit:\n" +
   "- 🔍 Look inside shows every agent and every rule. Click an agent (there, or its button on the stage) to open its editor and change it. An agent's editor also shows its Connections: which agents can send it messages, and its own rules, which can be changed there.\n" +
   "- A rule says when an agent responds, and if something is true, send its words, its data and/or its picture to another agent. Rules are shown as sentences with agent buttons. The tick before a rule switches it on or off (an off rule is greyed). ✎ Edit shows its controls (three checkboxes for what to send), and ✓ Done puts it back. Some microworlds have one-click switches, above the rules and on the stage, that change several rules at once (in Pebble Challenge: Dot Counter counts instead of Eyes).\n" +
-  "- Models: a grown-up adds models (and any keys) in ⚙️ Settings. When more than one model is set up, the learner chooses which model each AI agent uses without Settings: in the Models row on the stage, under the agent buttons, or in the agent's editor under “Its model”. The MODELS section below says what is set up now.\n" +
+  "- Models: a grown-up adds models (and any keys) in ⚙️ Settings. When more than one model is set up, the learner chooses which model each AI agent uses without Settings: in the Models row on the stage, under the agent buttons, or in the agent's editor under “Its model”. The MODELS section below says what is set up now. Gemini Nano (built into Chrome), Aion Instruct (built into Edge) and Gemma 4 E2B (run by the page on the graphics card) are small models on the computer: free, and nothing leaves it, but they make more mistakes; Aion Instruct can't see pictures; Gemma's first answer each time the page opens is slow (about 20 seconds), and a grown-up downloads it once in Settings (2.3 GB).\n" +
   "- “You be the …” on the stage lets the learner take an agent's place in the run.\n" +
   "- ▶ Run, ⏭ Step (one message at a time), ↺ Reset and the Rounds box are on the stage. The Trace shows every message; “Show full technical details” shows exactly what a model was sent.\n" +
   "- A programmed agent's editor shows what it Gets, Says and Remembers (worked out from its scenarios, or written by the learner as the first lines of its pseudocode); the translator keeps to it. “↩ Go back to the running version” undoes an edit that hasn't been translated.\n" +
@@ -8187,7 +8307,7 @@ const LS_KEY = "agentkit.v1";   // a translated copy uses its own key (agentkit.
 const PAGE_LANG = document.documentElement.lang || "en";
 // The languages Agent Kit has been made in (Settings → Other languages). A new copy adds itself here, and to the main release.
 const LANGUAGES = [{ code: "en", name: "English", path: "" }, { code: "sv", name: "Svenska", path: "sv/" }];
-// The claude.ai artifact build (tools/build_artifact.py sets this true): only keyless Claude, and Gemini Nano where Chrome has it.
+// The claude.ai artifact build (tools/build_artifact.py sets this true): only keyless Claude, and the browser's own model where it has one.
 const ARTIFACT_BUILD = false;
 const ARTIFACT_CONNS = ["keyless", "nano"];
 // The making-of page sits at the site's top level, next to the English page.
@@ -8201,13 +8321,13 @@ function defaultSettings() {
 }
 // More models: each is a connection and a model ({connection: "gemini", model: "gemini-3.8-flash"}). The main one is
 // settings.connection; an agent that names another (agent.model = "gemini:gemini-3.8-flash") uses that one.
-const EXTRA_CONNS = ["nano", "keyless", "anthropic", "gemini", "openai"];
+const EXTRA_CONNS = ["nano", "gemma", "keyless", "anthropic", "gemini", "openai"];
 const needsKey = c => c === "anthropic" || c === "gemini" || c === "openai";
 function sanitizeExtra(list) {
-  return (Array.isArray(list) ? list : []).filter(x => x && EXTRA_CONNS.indexOf(x.connection) >= 0).slice(0, 6).map(x => ({ connection: x.connection, model: x.connection === "nano" ? "" : util.cleanName(x.model || "", 80) }));
+  return (Array.isArray(list) ? list : []).filter(x => x && EXTRA_CONNS.indexOf(x.connection) >= 0).slice(0, 6).map(x => ({ connection: x.connection, model: Adapters.ONE_MODEL.indexOf(x.connection) >= 0 ? "" : util.cleanName(x.model || "", 80) }));
 }
 function refOf(conn, model) {
-  const m = conn === "nano" || conn === "pretend" || conn === "none" ? "" : (model || Adapters.DEFAULT_MODELS[conn] || "");
+  const m = Adapters.ONE_MODEL.indexOf(conn) >= 0 ? "" : (model || Adapters.DEFAULT_MODELS[conn] || "");
   return { key: conn + (m ? ":" + m : ""), connection: conn, model: m, label: Adapters.modelLabel(conn, m) };
 }
 function modelRefs() {
@@ -8657,15 +8777,17 @@ function renderBanners() {
   host.innerHTML = list.map(b => '<div class="banner ' + b.kind + '" role="status"><div class="grow">' + b.html + '</div>' + b.actions.map(a => '<button class="btn tiny" data-act="' + esc(a.act) + '">' + esc(a.label) + '</button>').join("") + '<button class="icon-btn" data-act="banner-close" data-id="' + esc(b.id) + '" aria-label="Dismiss">✕</button></div>').join("");
 }
 const nanoHere = () => !!Adapters.nanoStatus && typeof window.LanguageModel !== "undefined";
+const BI = () => Adapters.builtIn();   // the browser's own model: Gemini Nano in Chrome, Aion Instruct in Edge
+const builtInWords = t => String(t || "").split("{builtin}").join(BI().model);
 function noModelBanner() {
-  setBanner("no-model", "info", "<b>No model is connected yet</b>, so the agents can't think. Choose one in ⚙️ Settings: Claude, Gemini or OpenAI with your own key" + (nanoHere() ? ", or Gemini Nano, which is free and built into this Chrome" : "") + ".", [{ act: "settings", label: "Settings" }]);
+  setBanner("no-model", "info", "<b>No model is connected yet</b>, so the agents can't think. Choose one in ⚙️ Settings: Claude, Gemini or OpenAI with your own key" + (nanoHere() ? ", or " + BI().model + ", which is free and built into this " + BI().browser : "") + ".", [{ act: "settings", label: "Settings" }]);
 }
-// With no model chosen, use Gemini Nano if Chrome already has it; otherwise ask.
+// With no model chosen, use the browser's own model (Gemini Nano in Chrome, Aion Instruct in Edge) if it has it; otherwise ask.
 async function chooseFirstModel() {
   if (nanoHere() && await Adapters.nanoStatus(true) === "available") {
     app.settings.connection = "nano";
     save(); renderAll();
-    toast("Using Gemini Nano, built into Chrome. Settings has other models.");
+    toast("Using " + BI().model + ", built into " + BI().browser + ". Settings has other models.");
     return;
   }
   noModelBanner();
@@ -8678,7 +8800,8 @@ function handleCallError(entry) {
     setBanner("keyless", "bad", "<b>Claude isn't answering here.</b> If you're signed out of claude.ai, sign in, then press your <b>browser's</b> reload button (not a button in this page). Or choose another model in Settings.", [{ act: "settings", label: "Settings" }, { act: "test-conn", label: "Test again" }]);
   else if (kind === "auth") setBanner("auth", "bad", "<b>The model wouldn't let us in.</b> Check the API key in Settings.", [{ act: "settings", label: "Settings" }]);
   else if (kind === "network" && liveConnection()) setBanner("net", "warn", "<b>Couldn't reach the model.</b> Check your connection, or choose another model in Settings.", [{ act: "settings", label: "Settings" }]);
-  else if (kind === "nano") setBanner("nano", "warn", "<b>Gemini Nano isn't ready.</b> In Settings, press “Test the connection”. The first time, Chrome downloads the model.", [{ act: "settings", label: "Settings" }]);
+  else if (kind === "nano") setBanner("nano", "warn", "<b>" + esc(BI().model) + " isn't ready.</b> In Settings, press “Test the connection”. The first time, " + BI().browser + " downloads the model.", [{ act: "settings", label: "Settings" }]);
+  else if (kind === "gemma") setBanner("gemma", "warn", "<b>" + esc(Adapters.GEMMA.name) + " isn't ready.</b> In Settings, press “Test the connection”. The first time, it downloads the model (2.3 GB).", [{ act: "settings", label: "Settings" }]);
   else if (kind === "config") noModelBanner();
 }
 
@@ -8845,7 +8968,7 @@ function renderWorlds() {
   const chip = $("#modeChip");
   if (chip) {
     const c = app.settings.connection;
-    const label = c === "none" ? "No model yet" : c === "pretend" ? "Scripted stand-ins" : c === "nano" ? "Gemini Nano · in Chrome" : c === "keyless" ? "Claude · no key" : c === "anthropic" ? "Claude · your key" : c === "gemini" ? "Gemini · your key" : "OpenAI · your key";
+    const label = c === "none" ? "No model yet" : c === "pretend" ? "Scripted stand-ins" : c === "nano" ? BI().model + " · in " + BI().browser : c === "gemma" ? Adapters.GEMMA.name + " · on this computer" : c === "keyless" ? "Claude · no key" : c === "anthropic" ? "Claude · your key" : c === "gemini" ? "Gemini · your key" : "OpenAI · your key";
     const cs = liveConnection() ? connState() : "";
     chip.className = "mode-chip " + (!liveConnection() ? "pretend" : cs === "ok" ? "live" : cs === "failed" ? "failed" : "untested");
     const more = modelRefs().length - 1;
@@ -8979,12 +9102,14 @@ const questionsFor = s => (s.questions || []).concat(modelRefs().length > 1 && s
 function modelAdviceHTML(s) {
   const adv = isMicroworld(s.id) && Seeds.MODEL_ADVICE[s.id];
   if (!adv) return "";
-  let h = '<p class="model-note">💡 ' + esc(adv.text) + '</p>';
-  const weak = (adv.strong || []).map(id => Society.agentById(s, id)).filter(a => a && a.kind === "model" && !a.human && (refOfAgent(a) || {}).connection === "nano");
+  let h = '<p class="model-note">💡 ' + esc(builtInWords(adv.text)) + '</p>';
+  const small = r => !!r && (r.connection === "nano" || r.connection === "gemma");   // the small models that run on this computer
+  const weak = (adv.strong || []).map(id => Society.agentById(s, id)).filter(a => a && a.kind === "model" && !a.human && small(refOfAgent(a)));
   if (weak.length) {
     const names = weak.map(a => "the " + a.name).join(" and ");
-    const better = modelRefs().some(r => r.connection !== "nano");   // a grown-up already added a stronger one
-    h += '<div class="warnline">' + esc(names.charAt(0).toUpperCase() + names.slice(1)) + (weak.length === 1 ? " is" : " are") + ' using Gemini Nano. ' + (better ? "Choose a stronger model for " + (weak.length === 1 ? "it" : "them") + " in the Models row on the stage." : 'A grown-up can add a stronger model in ⚙️ Settings, under “More models”. <button class="btn tiny" data-act="settings">Settings</button>') + '</div>';
+    const better = modelRefs().some(r => !small(r));   // a grown-up already added a stronger one
+    const used = Array.from(new Set(weak.map(a => refOfAgent(a).label))).join(" and ");
+    h += '<div class="warnline">' + esc(names.charAt(0).toUpperCase() + names.slice(1)) + (weak.length === 1 ? " is" : " are") + ' using ' + esc(used) + ', a small model. ' + (better ? "Choose a stronger model for " + (weak.length === 1 ? "it" : "them") + " in the Models row on the stage." : 'A grown-up can add a stronger model in ⚙️ Settings, under “More models”. <button class="btn tiny" data-act="settings">Settings</button>') + '</div>';
   }
   return h;
 }
@@ -9144,7 +9269,14 @@ function modelsRowHTML(s) {
   return '<div class="models-row"><span class="small muted">Models:</span>' + ms.map(a => {
     const own = (refOfAgent(a) || refs[0]).key;
     return '<label class="mpick"><span>' + esc(a.emoji + " " + a.name) + '</span><select data-bind="stage-model" data-id="' + esc(a.id) + '" aria-label="' + esc(a.name) + '’s model">' + refs.map(r => '<option value="' + esc(r.key) + '"' + sel(r.key === own) + '>' + esc(r.label) + '</option>').join("") + '</select></label>';
-  }).join("") + '</div>';
+  }).join("") + '</div>' + (refs.some(r => r.connection === "gemma") ? gemmaNoteHTML(ms.some(a => (refOfAgent(a) || {}).connection === "gemma")) : "");
+}
+// What choosing Gemma means, honestly: a line, and the details when it is opened.
+function gemmaNoteHTML(inUse) {
+  const G = Adapters.GEMMA;
+  return '<details class="gemma-note small"><summary>💻 ' + esc(G.name) + (inUse ? " runs on this computer: its first answer is slow." : " runs on this computer.") + '</summary><p class="hint">It is free, and nothing leaves this computer. ' +
+    (gemmaState === "downloadable" ? "<b>It isn't downloaded yet:</b> a grown-up downloads it once in ⚙️ Settings, with “Test the connection” (2.3 GB). " : "The first time, a grown-up downloads it in ⚙️ Settings (2.3 GB), and this browser keeps it. ") +
+    "Each time the page opens, its first answer is slow: about 20 seconds to start on the graphics card. After that, an answer takes a second or two (a Logo drawing about 2 seconds). It answers one agent at a time, and gives the same answer whenever it is sent the same thing. It is a small model, so it makes more mistakes than the big ones.</p></details>";
 }
 // How many model calls each agent made in this run, and how long they took.
 function callCounts(trace) {
@@ -10201,9 +10333,21 @@ function openSettings() {
   app.ui.settingsModal = openModal({ title: "⚙️ Settings", onClose: () => { app.ui.settingsModal = null; renderWorlds(); } });
   renderSettings();
 }
+// Gemma 4 E2B: Google's small open model, which the page itself runs on the graphics card (WebGPU), in Chrome or Edge.
+const gpuHere = () => !!(navigator && navigator.gpu);
+let gemmaState = "";   // "available" (downloaded), "downloadable", "none" (no WebGPU), or "" (not asked yet)
+function refreshGemmaState(then) { Adapters.gemmaStatus().then(v => { const changed = v !== gemmaState; gemmaState = v; if (changed && then) then(); }); }
+function gemmaWords() {
+  if (ENV.artifact) return "Not inside a claude.ai artifact: it downloads 2.3 GB from another site.";
+  if (!gpuHere()) return "Needs WebGPU, which desktop Chrome and Edge have.";
+  return "Google's small open model, run by this page on the graphics card. Free, and nothing leaves this computer. It is a small model, so it makes more mistakes; it sees pictures. " +
+    (gemmaState === "available" ? "Downloaded." : "The first time, “Test the connection” downloads it (2.3 GB) and keeps it in this browser.") +
+    " Each visit its first answer is slow (about 20 seconds to start); then an answer takes a second or two.";
+}
 function connList(st) {
-  return (ARTIFACT_BUILD ? list => list.filter(c => c[0] === "keyless" || (c[0] === "nano" && nanoHere())) : list => list)([
-    ["nano", "Gemini Nano, built into Chrome", nanoHere() ? "Free, and nothing leaves this computer. It is a small model, so it makes more mistakes. The first time, Chrome downloads it (a few GB). Chrome pauses it while this tab is hidden, so keep the tab in front during a run." : "Needs desktop Chrome 138 or later on a fairly powerful computer.", nanoHere() || st.connection === "nano"],
+  return (ARTIFACT_BUILD ? list => list.filter(c => c[0] === "keyless" || (c[0] === "nano" && nanoHere())) : list => list)([   // no Gemma in the artifact: it can't download
+    ["nano", BI().model + ", built into " + BI().browser, nanoHere() ? "Free, and nothing leaves this computer. It is a small model, so it makes more mistakes." + (BI().browser === "Edge" ? " It reads words only: it can't see pictures." : "") + " The first time, " + BI().browser + " downloads it (a few GB). The browser pauses it while this tab is hidden, so keep the tab in front during a run." : BI().browser === "Edge" ? "Not turned on in this Edge yet. " + BI().setup : "Needs desktop Chrome 138 or later on a fairly powerful computer, or Aion Instruct in Edge 158 or later.", nanoHere() || st.connection === "nano"],
+    ["gemma", Adapters.GEMMA.name + ", run by this page", gemmaWords(), !ENV.artifact && (gpuHere() || st.connection === "gemma")],
     ["keyless", "Claude, inside a claude.ai chat", ENV.chatArtifact ? "No key needed: it uses your claude.ai sign-in, and pictures are sent too." : "Only works when this page runs as an artifact inside a claude.ai chat." + (ENV.codeArtifact ? " A published artifact can't make these calls." : ""), ENV.chatArtifact || st.connection === "keyless"],
     ["anthropic", "Claude, with your Anthropic key", ENV.codeArtifact ? "Blocked inside published artifacts." : ENV.chatArtifact ? "Works here too; calls go straight from this page to Anthropic." : "Calls go straight from this page to Anthropic.", !ENV.codeArtifact],
     ["gemini", "Gemini, with your Google key", ENV.artifact ? "Blocked inside claude.ai artifacts: open the page from GitHub Pages or a file to use it." : "Calls go straight from this page to Google.", !ENV.artifact],
@@ -10215,10 +10359,10 @@ function renderSettings() {
   if (!m) return;
   const st = app.settings;
   const conns = connList(st);
-  const artifactNote = ARTIFACT_BUILD ? '<p class="hint">This is the claude.ai artifact version of Agent Kit. Its AI agents use Claude through your claude.ai sign-in (no key), or Gemini Nano if this Chrome has it. The full version, with more models, is at <a href="https://toontalk.github.io/agent-construction-kit/" target="_blank" rel="noopener">toontalk.github.io/agent-construction-kit</a>.</p>' : "";
+  const artifactNote = ARTIFACT_BUILD ? '<p class="hint">This is the claude.ai artifact version of Agent Kit. Its AI agents use Claude through your claude.ai sign-in (no key), or ' + esc(BI().model) + ' if this ' + BI().browser + ' has it. The full version, with more models, is at <a href="https://toontalk.github.io/agent-construction-kit/" target="_blank" rel="noopener">toontalk.github.io/agent-construction-kit</a>.</p>' : "";
   let h = '<h3 style="font-size:16px;margin-bottom:8px">How the model agents think</h3>' + artifactNote + '<div class="conn-list">' + conns.map(c => '<label class="conn' + (st.connection === c[0] ? " on" : "") + (c[3] ? "" : " disabled") + '"><input type="radio" name="conn" data-bind="conn" value="' + c[0] + '"' + (st.connection === c[0] ? " checked" : "") + (c[3] ? "" : " disabled") + '><span><span class="t">' + esc(c[1]) + '</span><br><span class="d">' + esc(c[2]) + '</span></span></label>').join("") + '</div>';
   const p = st.connection;
-  if (p === "nano") h += '<div class="row" style="margin-top:10px"><button class="btn" data-act="test-conn">Test the connection</button><span class="small" id="connResult"></span></div>';
+  if (p === "nano" || p === "gemma") h += '<div class="row" style="margin-top:10px"><button class="btn" data-act="test-conn">Test the connection</button><span class="small" id="connResult"></span></div>';
   else if (p !== "none" && p !== "pretend") {
     const choices = Adapters.MODEL_CHOICES[p] || [];
     h += '<div class="form-grid" style="margin-top:12px">';
@@ -10253,6 +10397,7 @@ function renderSettings() {
   h += '<div class="section small muted">Agent Kit ' + esc(AK.VERSION) + ' · <button class="btn tiny ghost" data-act="copy-link">Copy the project’s link</button></div>';
   const focusId = document.activeElement && document.activeElement.id;
   m.body.innerHTML = h;
+  if (gpuHere() && !ENV.artifact) refreshGemmaState(renderSettings);
   if (focusId) { const f = document.getElementById(focusId); if (f && f.focus) f.focus(); }
 }
 function moreModelsHTML(st) {
@@ -10263,28 +10408,38 @@ function moreModelsHTML(st) {
     extra.map((x, i) => '<div class="extra"><b>' + esc(Adapters.modelLabel(x.connection, x.model)) + '</b>' + (needsKey(x.connection) && !st.keys[x.connection] ? '<span class="badge warn">needs a key</span>' : "") + '<span class="grow"></span><span class="small" id="extraResult' + i + '"></span><button class="btn tiny" data-act="test-extra" data-i="' + i + '">Test</button><button class="btn tiny danger" data-act="del-extra" data-i="' + i + '">Remove</button></div>').join("") + '</div>';
   h += '<div class="add-model row"><select class="field" data-bind="add-conn" aria-label="Add a model"><option value="">＋ Add a model…</option>' + connList(st).filter(c => c[3] && c[0] !== "pretend").map(c => '<option value="' + c[0] + '"' + sel(add.connection === c[0]) + '>' + esc(c[1]) + '</option>').join("") + '</select>';
   if (add.connection) {
-    if (add.connection !== "nano") h += '<input class="field" id="addModelIn" data-bind="add-model" value="' + esc(add.model || Adapters.DEFAULT_MODELS[add.connection] || "") + '" spellcheck="false" autocomplete="off" placeholder="type any model name" aria-label="Model name (any)">';
+    if (Adapters.ONE_MODEL.indexOf(add.connection) < 0) h += '<input class="field" id="addModelIn" data-bind="add-model" value="' + esc(add.model || Adapters.DEFAULT_MODELS[add.connection] || "") + '" spellcheck="false" autocomplete="off" placeholder="type any model name" aria-label="Model name (any)">';
     if (needsKey(add.connection) && !st.keys[add.connection]) h += '<input class="field" type="password" autocomplete="off" data-bind="key" data-id="' + add.connection + '" placeholder="paste your key" aria-label="Key">';
     h += '<button class="btn primary" data-act="add-extra">Add</button>';
   }
   h += '</div>';
-  if (add.connection && add.connection !== "nano") h += '<div class="picks"><span class="small muted">Type any model name, or pick one:</span>' + (Adapters.MODEL_CHOICES[add.connection] || []).map(c => '<button class="pick' + ((add.model || Adapters.DEFAULT_MODELS[add.connection]) === c[0] ? " on" : "") + '" data-act="pick-add-model" data-model="' + esc(c[0]) + '" title="' + esc(c[0]) + '">' + esc(c[1]) + '</button>').join("") + '</div>';
+  if (add.connection && Adapters.ONE_MODEL.indexOf(add.connection) < 0) h += '<div class="picks"><span class="small muted">Type any model name, or pick one:</span>' + (Adapters.MODEL_CHOICES[add.connection] || []).map(c => '<button class="pick' + ((add.model || Adapters.DEFAULT_MODELS[add.connection]) === c[0] ? " on" : "") + '" data-act="pick-add-model" data-model="' + esc(c[0]) + '" title="' + esc(c[0]) + '">' + esc(c[1]) + '</button>').join("") + '</div>';
   if (!needsKey(st.connection) && (needsKey(add.connection) || extra.some(x => needsKey(x.connection)))) h += '<label class="row small" style="margin-top:8px"><input type="checkbox" data-bind="remember"' + (st.rememberKeys ? " checked" : "") + '> Remember my keys in this browser. Keys are never put in exported files.</label>';
   return h + '</div>';
+}
+// Downloads Gemma once (2.3 GB, with progress), then the test's first call starts it on the graphics card.
+async function prepareGemma(out) {
+  await Adapters.gemmaPrepare(f => { if (out) out.textContent = "Downloading " + Adapters.GEMMA.name + ": " + Math.round(f * 100) + "% of " + (Adapters.GEMMA.size / 1e9).toFixed(1) + " GB"; });
+  gemmaState = "available";
+  if (out) out.textContent = "Starting " + Adapters.GEMMA.name + " on the graphics card (about 20 seconds)…";
 }
 async function testConnection() {
   const out = $("#connResult");
   if (out) out.textContent = "Testing…";
   setConnState("testing");
+  if (app.settings.connection === "gemma") {
+    try { await prepareGemma(out); }
+    catch (e) { setConnState("failed", e.message); if (out) out.textContent = "✗ " + e.message; else toast("✗ " + e.message, "bad"); return { ok: false, error: e.message }; }
+  }
   if (app.settings.connection === "nano") {
-    // still inside the click, so Chrome may start the download
-    try { await Adapters.nanoPrepare(f => { if (out) out.textContent = "Chrome is downloading Gemini Nano: " + Math.round(f * 100) + "%"; }); }
+    // still inside the click, so the browser may start the download
+    try { await Adapters.nanoPrepare(f => { if (out) out.textContent = BI().browser + " is downloading " + BI().model + ": " + Math.round(f * 100) + "%"; }); }
     catch (e) { setConnState("failed", e.message); if (out) out.textContent = "✗ " + e.message; else toast("✗ " + e.message, "bad"); return { ok: false, error: e.message }; }
     if (out) out.textContent = "Testing…";
   }
   const r = await Adapters.probeAdapter(getAdapter());
   setConnState(r.ok ? "ok" : "failed", r.ok ? "" : r.error);
-  if (r.ok) { clearBanner("keyless"); clearBanner("auth"); clearBanner("net"); clearBanner("nano"); clearBanner("no-model"); if (out) out.textContent = "✓ Working (" + r.model + ")."; else toast("✓ The connection works."); }
+  if (r.ok) { clearBanner("keyless"); clearBanner("auth"); clearBanner("net"); clearBanner("nano"); clearBanner("gemma"); clearBanner("no-model"); if (out) out.textContent = "✓ Working (" + r.model + ")."; else toast("✓ The connection works."); }
   else { if (out) out.textContent = "✗ " + r.error; else toast("✗ " + r.error, "bad"); handleCallError({ errorKind: r.kind }); }
   return r;
 }
@@ -10458,7 +10613,7 @@ const GUIDES = {
     "<h4>Listening and talking</h4><p>Press <b>🔊 Read aloud</b> at the top, then click any words to hear them; point at a button to hear what it is. Press it again, or Esc, to stop. To talk instead of typing, click in a box and press the <b>🎤</b> beside it; in the Helper, the 🎤 asks your question and reads the answer to you. If your browser can't listen, the 🎤 shows how your computer can do it (on Windows, press the Windows key + H).</p>" +
     "<h4>The trace</h4><p>Every message is in the <b>Trace</b>. Open one to see what the agent got and what it said. <b>Show full technical details</b> shows exactly what a model was sent and what came back. A <b>…</b> opens text that was cut short, and a picture opens full size when you click it. After a run, <b>Replay</b> steps through it one message at a time.</p>" +
     "<h4>Logo</h4><p>Agents that draw write <b>Logo</b>: <code>FORWARD 50</code>, <code>RIGHT 90</code>, and <code>REPEAT 4 [FORWARD 50 RIGHT 90]</code> for a square. In Telephone, “Start with a drawing” lets you write Logo yourself, and you can change any drawing in the trace and see it drawn. <code>WAIT 15</code> keeps the picture so far as one frame of a film (WAIT counts in 60ths of a second, so 15 is a quarter second): <code>REPEAT 12 [CLEARSCREEN RIGHT 30 * REPCOUNT FORWARD 100 WAIT 15]</code> is a film of 12 frames, and the stage plays it with ▶ and a slider.</p>" +
-    "<h4>Models</h4><p>A grown-up chooses the models in ⚙️ Settings: Gemini Nano (free, built into Chrome), or Claude, Gemini or OpenAI with a key. If they add more than one, you choose which agent uses which on the stage. Each microworld's question card says which model suits it.</p>" +
+    "<h4>Models</h4><p>A grown-up chooses the models in ⚙️ Settings: " + esc(BI().model) + " (free, built into " + BI().browser + "), Gemma 4 E2B (free, run by the page on this computer), or Claude, Gemini or OpenAI with a key. If they add more than one, you choose which agent uses which on the stage. Each microworld's question card says which model suits it.</p>" +
     "<h4>Tips</h4><ul><li>Change one thing at a time.</li><li>Run the same start twice and compare: AI agents don't always say the same thing.</li><li>Before you press Run, say what you think will happen.</li></ul>" +
     "</details>" },
   teacher: { title: "📕 A guide for teachers", html: () => {
@@ -10479,16 +10634,20 @@ const GUIDES = {
     "<p><b>Examples to start from</b> (“＋ New society”): <b>Evolution</b>, where three Mutators change a drawing, a Critic scores the parent and the variants together, and a Selector keeps the winner; the trace's Family tree shows which picture came from which. <i>Powerful idea:</i> a simple critic and chooser, arranged in a loop, steer a model somewhere it wouldn't go alone. It needs a model that sees pictures well, and makes about 4 model calls per round. <b>Two Answers</b>, after the paper <i>Contemplative Artificial Intelligence</i> (Laukkonen and others, 2025): the same question goes to a Plain agent and to a Contemplative one asked to pause on four principles first. <i>Powerful idea:</i> the instructions are the only difference, so learners can change one principle and see what it does; and wise is not the same as careful. Any model; 2 or 3 calls a run. <b>Tic-Tac-Toe</b>: a learner plays X against an AI Rival, and a Referee program keeps the board. <i>Powerful idea:</i> the model suggests and the program decides; a rule written as a program holds however confident the model sounds. Any model (weaker ones make more illegal moves, which is the point); about 5 calls a game, or 9 with Two AIs. <b>Trail Mix Barter</b>, from Ken Kahn's experiments: three AI traders, each starting with one ingredient, take turns to barter, and a Ledger program keeps the accounts. <i>Powerful idea:</i> agents can talk their way into a deal, but a program has to keep the books; when one chatbot played all three traders, the grams stopped adding up. Try a different model for each trader. About 2 calls a trade, 20 rounds at most. <b>Artist and Critic</b>, Ken Kahn's society: an Artist draws, a Critic who knows what was asked for scores each picture and suggests one change, and a Scorekeeper keeps the scores. <i>Powerful idea:</i> whether feedback helps depends on who gives it and what they know; and a critic scoring work done on its own advice may not be a fair judge. Needs a model that sees pictures well; 2 calls a round. <b>Mini-Ani</b>, Ken Kahn's 1978 program Ani in miniature (<a href=\"https://toontalk.github.io/ani/\" target=\"_blank\" rel=\"noopener\">Ani's own 1978 film</a>): a Cast reads a story; Personality, Looks, Relationships and Taste suggest how each character moves and looks; the Choice Points settle their arguments in the open and say why; a Method Chooser plans each scene, and a Director writes it as a Logo film. <i>Powerful idea:</i> taste can be built: small experts argue in the open, the film changes when you add knowledge, and every choice can say why. It needs no model, so a run makes no calls. <i>More to try:</i> make shy suggest “very fast” (can the Stepmother still stand guard in scene 2, and who says why not?); make a change take 0 frames in the Method Chooser (which looks more like magic?); make the film subtle, with obviousness low in Taste (how many things still show who is shy?). <b>Mini-Ani with AI voices</b> adds AI agents where words are needed: an AI Animator whose lines in Ani's words the Choice Points weigh like an expert's, a Reader that turns a story told in your own words into the Cast's sentences, and a Narrator that tells the finished film; You can join in as one more expert. <i>Powerful idea:</i> language can go to models while the weighing stays with programs you can read. Any model that writes short lines; 4 or 5 calls a run.</p>" +
     "<h3>Which model, and how many calls</h3><p>Model choice is where sessions get stuck, so here is what we have seen. Calls are model calls in one run with the default rounds; each AI agent's button counts them after a run.</p>" +
     "<table class='guide-table'><tr><th>Microworld</th><th>Model</th><th>Why</th><th>Calls per run</th></tr>" +
-    row("Story Chain", "any, even Gemini Nano", "only text; the lesson is in what each writer sees", "13") +
-    row("Secret Number", "any, even Gemini Nano", "the Guesser only says a number", "up to 10 (about 7 with the Notebook)") +
-    row("Lost and Found", "stronger than Nano for the Drawer and Finder", "they draw and name pictures", "2") +
-    row("Telephone", "stronger than Nano", "the Artist writes Logo, the Describer sees pictures; Nano fails before there is anything to study", "8") +
+    row("Story Chain", "any, even a small one on the computer", "only text; the lesson is in what each writer sees", "13") +
+    row("Secret Number", "any, even a small one on the computer", "the Guesser only says a number", "up to 10 (about 7 with the Notebook)") +
+    row("Lost and Found", "stronger than the small ones for the Drawer and Finder", "they draw and name pictures", "2") +
+    row("Telephone", "stronger than the small ones", "the Artist writes Logo, the Describer sees pictures; Gemini Nano fails before there is anything to study", "8") +
     row("Pebble Challenge", "one that sees pictures well", "Eyes counts pictures; the Designer writes Logo", "3 per try, up to 15") +
     row("Three Eyes", "different models for the three Eyes, if you have them", "copies of one model make the same mistakes", "4") +
     row("Fool the Eyes", "a strong one for the Trickster", "it has to write tricky Logo", "8") +
     row("Joke Workshop", "any that writes well", "the learner does the judging", "up to 9") +
     row("Small Helper, Big Helper", "two: a cheap one and a strong one", "it compares them", "1 per try, up to 6") +
     "</table><p>Settings starts each key-based provider on a cheap model (" + L("anthropic", D.anthropic) + ", " + L("gemini", D.gemini) + ", " + L("openai", D.openai) + ") and lists stronger ones. A grown-up sets up the models; with more than one, learners choose which agent uses which in the Models row on the stage, without opening Settings.</p>" +
+    "<h3>Models that run on the computer</h3><p>Three models cost nothing and send nothing away. They are small, so they make more mistakes than the big ones; the table's “a small one on the computer” means any of them.</p><table class='guide-table'><tr><th>Model</th><th>Where</th><th>What to know</th></tr>" +
+    "<tr><td><b>Gemini Nano</b>, built into Chrome</td><td>Desktop Chrome 138 or later</td><td>Google's model, part of the browser. The first use downloads it (a few GB). It sees pictures. Chrome pauses it while the tab is hidden.</td></tr>" +
+    "<tr><td><b>Aion Instruct</b>, built into Edge</td><td>Desktop Edge 158 or later</td><td>Microsoft's model, part of the browser, through the same Prompt API as Chrome's. It is off at first: in Edge open <code>edge://flags</code>, search for “Prompt API”, set it to Enabled, and restart Edge. It needs Windows 10 or 11 or macOS 13.3 or later, about 20 GB free, and a graphics card with 3 GB of memory; <code>edge://on-device-internals</code> should say the device performance class is Medium or more. The first use downloads the model. It reads words only: it can't see pictures. Tried with Agent Kit on 7 December 2026: it answers in about half a second, and gives the same answer whenever it is sent the same thing. So in Secret Number with no memory its Guesser said 7 and 99 in turn for all ten rounds; with the Notebook it found the number in 3 guesses. In Story Chain the writers began copying one sentence word for word.</td></tr>" +
+    "<tr><td><b>Gemma 4 E2B</b>, run by the page</td><td>Chrome or Edge with WebGPU</td><td>Google's small open model, run by the page itself on the graphics card. No switch in the browser and no key. The first time, Test the connection in Settings downloads it from Hugging Face (2.3 GB) and the browser keeps it. Each time the page opens, its first answer is slow (about 20 seconds to start), and then an answer takes a second or two. It sees pictures, and answers one agent at a time. Tried with Agent Kit on 7 December 2026: in Story Chain every writer kept Pip; in Telephone the Describer described the Artist's drawings. It too gives the same answer whenever it is sent the same thing: in Secret Number its Guesser said 42 every round, and 50 every round with the Notebook. Now and then an answer runs on and on; the kit stops it after about half a minute.</td></tr></table>" +
     "<h3>Sessions to try</h3><p>No child has used the kit yet, so these are guesses to test, not results.</p><ol>" +
     "<li><b>Where did Pip go?</b> (Story Chain) Run it and count the rounds until Pip disappears. Tick “Writer A remembers” and run again. Then compare the Book with the Editor's story: what did the Editor leave out, or make up?</li>" +
     "<li><b>Is the Guesser smarter?</b> (Secret Number) To compare fairly, switch off the random secret and choose it yourself; try a few different secrets. Run with no Notebook and count the guesses, then switch the Notebook on and run again with the same model and the same secrets. Then tick “You be the Guesser” and try to beat it. (For casual play, leave the secret random.)</li>" +
@@ -10500,7 +10659,8 @@ const GUIDES = {
     "<h3>Seat two learners at one society</h3><p>One drives; the other predicts and writes down what happens; swap every run. Then use <b>scenario files</b> to challenge each other: each pair exports scenarios designed to break the other pair's agent, the other pair imports them, and the fixing begins.</p>" +
     "<h3>What to say when a learner is stuck</h3><p>Questions, not answers:</p><ul><li>“What did it actually get sent?” (Open its trace entry: “It got …”.)</li><li>“What would a program have to count to decide that?”</li><li>“Which agent decided that, and what did it look at?”</li><li>“What do you think will happen? Why?”</li><li>“If you ran it again, would it say the same?”</li></ul>" +
     "<h3>Misconceptions to watch for</h3><ul><li><b>“The AI knows.”</b> The trace shows everything this kit sent an agent and everything it sent back. A model also brings what it learned in training, which the trace can't show.</li><li><b>“The AI is lying.”</b> The trace shows no evidence of a plan to deceive; look at its instructions and the messages it got, and ask what a likely-sounding answer would have been.</li><li><b>“The program is clever.”</b> The program that runs is the JavaScript translated from its pseudocode, and it does exactly what that says, which is why “dogs” isn't “dog”. Scenarios are how you check that the two match.</li><li><b>“Same start, same result.”</b> AI agents vary from run to run; programs don't.</li><li><b>“Bigger is always better.”</b> Small Helper, Big Helper shows when it isn't worth it.</li><li><b>“The Editor's story is what happened.”</b> The Book is the record.</li></ul>" +
-    "<h3>Safety and privacy</h3><ul><li><b>What learners type is sent to the model's provider</b> (Anthropic, Google or OpenAI), along with the agents' messages and pictures, except with Gemini Nano, which runs on the computer. Tell learners not to type names, addresses or anything personal.</li><li>Every model call starts with a fixed, visible safety preamble for a young audience.</li><li>Keys stay in this browser unless you choose to remember them; they are never put in exported files.</li><li>Imported files are checked: text is cleaned, and any JavaScript in them is thrown away and translated again here.</li><li>Programs run behind a checker, a step counter and (where the page allows) a Worker. Drawings are Logo, read by an interpreter that can only move the turtle.</li><li>The Helper asks questions back, and never states the fix for a failing scenario.</li></ul>";
+    "<h3>Agent Kit and Harness Kit</h3><p><b><a href='https://docs.google.com/document/d/17SCGEy1cXMIpGNGCCK459gD-JeP0iP6zI8UpkPk9xI0/edit?usp=sharing' target='_blank' rel='noopener'>Harness Kit</a></b> is a sister construction kit by the same author. Both start from the same belief: you can't see inside an AI model, but you can see, and build, everything around it. They look at that from two distances. Agent Kit looks at a <b>team</b>: a society of AI agents and small programs, and the rules that pass messages between them. Harness Kit looks closely at <b>one</b> AI: learners build the page it reads at every step, the tools it may use, and the loop that keeps it going.</p><table class='guide-table'><tr><th></th><th>Agent Kit</th><th>Harness Kit</th></tr><tr><td><b>What learners build</b></td><td>A society: AI agents, programmed agents in editable pseudocode, a Renderer that draws Logo, and the rules that send messages between them.</td><td>The harness around one AI: its page, its tools, its loop and its job.</td></tr><tr><td><b>The big idea</b></td><td>An agent gets only what the rules send it, besides what its model learned in training. A team can do what no member can, and fail in ways no member does.</td><td>The AI remembers nothing from one step to the next. Its page is all it gets.</td></tr><tr><td><b>Where memory lives</b></td><td>In the messages, in each agent's own “remembers” setting, and in programs such as the Notebook or the Book that keep things for others.</td><td>On the AI's page: a notebook, its last few steps, the work so far and, if switched on, what the Inspector found last run.</td></tr><tr><td><b>Who decides what happens next</b></td><td>The rules: who sends what to whom, round after round, until the run ends.</td><td>The loop: write the page, ask the AI, do what it said, and stop when the loop's rules say so.</td></tr><tr><td><b>Who checks the work</b></td><td>Judges and Critics are agents inside the society. Learners can change or remove them, so they can ask whether a critic can be fooled.</td><td>The Inspector, built into the kit and out of the learners' reach. It is the same exam for everyone, with dice so that no answer can be learned by heart.</td></tr><tr><td><b>Programming</b></td><td>Learners read and edit short programs, and the drawings are Logo programs they can read too.</td><td>None. Learners switch parts and tools on and off, and write the job in plain words.</td></tr><tr><td><b>Measuring</b></td><td>The trace, Replay and the 🗺️ Map show every message; a test bench counts how often picture-counting agents are right.</td><td>A bench runs a harness three times with new dice and keeps its score beside earlier harnesses.</td></tr><tr><td><b>Worlds</b></td><td>Nine microworlds, each with a question, examples to start from, and ＋ New society.</td><td>Two, Picture Book and Poem, with three levels each and a goal the Inspector checks.</td></tr><tr><td><b>Help on screen</b></td><td>The Helper answers questions, and 🧱 Build with me helps a learner build a society of their own idea.</td><td>A written tour of the screen, and a guide that answers questions with the same AI and shows the page it read.</td></tr><tr><td><b>Ages</b></td><td>About 10 to 16.</td><td>About 10 to 14.</td></tr><tr><td><b>Which AI</b></td><td colspan='2'>Both run for free on the computer, with the AI built into the browser (Gemini Nano in Chrome, Aion Instruct in Edge) or Gemma 4 E2B on the graphics card; on claude.ai with Claude; or with a key for Claude, Gemini or OpenAI. Both have a Gemini Canvas copy, which uses Gemini with no key.</td></tr></table><p><b>What each says about real AI.</b> Systems where several AIs and programs hand work to each other are societies, and Agent Kit is a small, visible version of them. A chat assistant or a coding agent is one model in a harness: a hidden page of instructions, a record of the conversation, tools and a loop. Harness Kit is a small, visible version of that. In real products the two are nested: each agent in a society runs inside a harness of its own.</p><p><b>Using them together.</b> Harness Kit is the gentler start: one AI to watch, nothing to program, and a clear goal. Agent Kit then asks the same questions about a team. Some activities pair up well:</p><ul><li><b>Forgetting the hero.</b> Story Chain, “Who remembers the dragon?”, where Pip gets lost as the story passes from writer to writer, and Harness Kit's One hero, where the fox changes color because the dice that described it are no longer on the AI's page. The same problem, a chain of AIs against one.</li><li><b>A notebook.</b> Secret Number, “Can a notebook make it smarter?”, and Harness Kit's notebook and Note tool. Here a program keeps the clues for the Guesser; there the AI keeps its own notes, but only if its harness gives it the tool and puts the notes on its page.</li><li><b>Checking.</b> Pebble Challenge has a Critic that can be gamed; Harness Kit's Inspector sits outside the harness and can't be argued with. Which kind of checking would learners trust, and why?</li><li><b>Seeing and hearing.</b> In Three Eyes, three lookers count the same picture. In Harness Kit's Poem, the AI can't hear its own lines until a Listen tool lets it. Both ask what an AI can perceive by itself, and what has to be given to it.</li></ul><p>A good question for the end of either kit: which of the things you built would you still need if the AI were much stronger?</p>" +
+    "<h3>Safety and privacy</h3><ul><li><b>What learners type is sent to the model's provider</b> (Anthropic, Google or OpenAI), along with the agents' messages and pictures, except with the models that run on the computer (Gemini Nano, Aion Instruct and Gemma 4 E2B). In the Gemini Canvas copy, everything goes to Google, through the Google account of whoever opened it. Tell learners not to type names, addresses or anything personal.</li><li>Every model call starts with a fixed, visible safety preamble for a young audience.</li><li>Keys stay in this browser unless you choose to remember them; they are never put in exported files.</li><li>Imported files are checked: text is cleaned, and any JavaScript in them is thrown away and translated again here.</li><li>Programs run behind a checker, a step counter and (where the page allows) a Worker. Drawings are Logo, read by an interpreter that can only move the turtle.</li><li>The Helper asks questions back, and never states the fix for a failing scenario.</li></ul>";
   } }
 };
 function openGuide(which) {
@@ -10725,7 +10885,7 @@ const ACTIONS = {
     const a = app.ui.addModel;
     if (!a || !a.connection) return;
     const typed = $("#addModelIn");
-    const model = a.connection === "nano" ? "" : util.cleanName((typed && typed.value) || a.model || Adapters.DEFAULT_MODELS[a.connection] || "", 80);
+    const model = Adapters.ONE_MODEL.indexOf(a.connection) >= 0 ? "" : util.cleanName((typed && typed.value) || a.model || Adapters.DEFAULT_MODELS[a.connection] || "", 80);
     app.settings.extra = sanitizeExtra((app.settings.extra || []).concat([{ connection: a.connection, model }]));
     app.ui.addModel = null;
     save(); renderSettings(); renderAll();
@@ -10737,8 +10897,8 @@ const ACTIONS = {
     if (!x) return;
     const out = $("#extraResult" + i);
     if (out) out.textContent = "Testing…";
-    if (x.connection === "nano") {   // still inside the click, so Chrome may start the download
-      try { await Adapters.nanoPrepare(f => { if (out) out.textContent = "Downloading: " + Math.round(f * 100) + "%"; }); }
+    if (x.connection === "nano" || x.connection === "gemma") {   // still inside the click, so the browser may start the download
+      try { if (x.connection === "gemma") await prepareGemma(out); else await Adapters.nanoPrepare(f => { if (out) out.textContent = "Downloading: " + Math.round(f * 100) + "%"; }); }
       catch (e) { if (out) out.textContent = "✗ " + e.message; return; }
     }
     const r = await Adapters.probeAdapter(adapterForRef(refOf(x.connection, x.model)));
@@ -11490,7 +11650,7 @@ function wire() {
     const rec = app.runs[app.activeId];
     const live = !!rec && ["running", "stepping"].indexOf(rec.api.run.status) >= 0;
     if (document.hidden) { app.ui.hiddenDuringNano = live && modelRefs().some(r => r.connection === "nano"); return; }
-    if (app.ui.hiddenDuringNano && live) toast("Gemini Nano pauses while this tab is hidden. It carries on now.");
+    if (app.ui.hiddenDuringNano && live) toast(BI().model + " pauses while this tab is hidden. It carries on now.");
     app.ui.hiddenDuringNano = false;
   });
   document.addEventListener("change", e => { if (e.target.dataset && e.target.dataset.bind) handleBind(e.target, "change").catch(err => toast(err.message, "bad")); });
@@ -11528,6 +11688,7 @@ async function boot() {
   }
   if (ENV.codeArtifact) { app.settings.connection = "none"; setBanner("code-artifact", "info", "A published artifact can't reach a model, so the agents can't think here. Open the kit inside a claude.ai chat to use Claude without a key, or from GitHub Pages to use your own key or Gemini Nano."); }
   else if (app.settings.connection === "none") chooseFirstModel();
+  if (modelRefs().some(r => r.connection === "gemma")) refreshGemmaState(renderAll);   // the Models row says whether it's downloaded
   renderAll();
   await Runtime.probe();
   await rerunAll();
